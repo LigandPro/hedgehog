@@ -1,10 +1,11 @@
-"""FunnelKit CLI: agent-ready molecular filtering, calibration, inspection, and selection."""
+"""FunnelKit CLI: 5-axis policy, inspect, 3-point calibrate, run, export/ingest (CofoldKit/RetroKit), and Pareto select."""
 
 from __future__ import annotations
 
 import json
 import platform
 import sys
+from pathlib import Path
 from typing import Any
 
 import typer
@@ -12,7 +13,18 @@ from rich.console import Console
 from rich.table import Table
 
 from hedgehog.funnelkit import __version__
-from hedgehog.funnelkit.alerts import load_common_alerts
+from hedgehog.funnelkit.alerts import (
+    ALERT_FAMILIES,
+    load_common_alerts,
+    load_protecting_groups,
+    load_reactive_metabolite_rules,
+)
+from hedgehog.funnelkit.ecosystem import (
+    export_for_cofoldkit,
+    export_for_retrokit,
+    ingest_cofoldkit,
+    ingest_retrokit,
+)
 from hedgehog.funnelkit.engine import (
     EXIT_ERROR,
     calibrate_preset,
@@ -25,19 +37,28 @@ from hedgehog.funnelkit.lilly_compat import (
     resolve_lilly_backend,
 )
 from hedgehog.funnelkit.modern_medchem import load_modern_medchem_panel
+from hedgehog.funnelkit.policy import build_policy, load_policy_toml
 from hedgehog.funnelkit.presets import get_preset, list_presets
+from hedgehog.funnelkit.ring_systems import load_ring_system_frequencies
 from hedgehog.funnelkit.settings import load_settings
 from hedgehog.funnelkit.stock import StockCatalogIndex
 
 app = typer.Typer(
     name="funnelkit",
     help=(
-        "FunnelKit — agent-ready molecular filtering, modality-aware triage, "
-        "calibration, and diverse selection built on HEDGEHOG."
+        "FunnelKit — 5-axis modality-aware molecular filtering, Batch-0 calibration, "
+        "stock/CRO triage, CofoldKit/RetroKit/ADMETForge coupling, and Pareto selection."
     ),
     add_completion=False,
     no_args_is_help=True,
 )
+policy_app = typer.Typer(
+    name="policy",
+    help="Synthesize, inspect, and validate transparent 5-axis filtering policies (policy.toml).",
+    add_completion=False,
+    no_args_is_help=True,
+)
+app.add_typer(policy_app, name="policy")
 console = Console()
 
 
@@ -57,6 +78,115 @@ def version(
     console.print(f"FunnelKit {__version__} (HEDGEHOG core)")
 
 
+@policy_app.command("init")
+def policy_init(
+    modality: str = typer.Option(
+        "small-molecule",
+        "--modality",
+        help="fragment, small-molecule, covalent, macrocycle, protac, peptide, rlt-chelator.",
+    ),
+    route: str = typer.Option(
+        "oral", "--route", help="oral, cns, iv, topical, inhaled, chemical-probe."
+    ),
+    stage: str = typer.Option(
+        "hts-hit-triage",
+        "--stage",
+        help="generative-rl, virtual-screen, hts-hit-triage, hit-to-lead, lead-opt.",
+    ),
+    assay: str = typer.Option(
+        "unknown",
+        "--assay",
+        help="unknown, biochemical, alphascreen, fluorescence, luciferase, spr, dsf, nmr, cell, xray.",
+    ),
+    commercial_only: bool = typer.Option(
+        True,
+        "--commercial-only/--no-commercial-only",
+        help="Enforce commercial-clean tools and endpoints.",
+    ),
+    allow_warhead: list[str] | None = typer.Option(
+        None,
+        "--allow-warhead",
+        help="Intentional covalent warhead(s) to mask once (repeatable).",
+    ),
+    exempt_smarts: list[str] | None = typer.Option(
+        None,
+        "--exempt-smarts",
+        help="Named pharmacophore or SMARTS to protect from alert rejections (repeatable).",
+    ),
+    out: str | None = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Optional path to write policy.toml (prints to stdout if omitted).",
+    ),
+    json_out: bool = typer.Option(
+        False, "--json", help="Emit JSON representation instead of TOML."
+    ),
+) -> None:
+    """Synthesize a transparent 5-axis policy.toml with explicit rationales per alert family."""
+    try:
+        pol = build_policy(
+            modality=modality,
+            route=route,
+            stage=stage,
+            assay=assay,
+            commercial_only=commercial_only,
+            allow_warheads=allow_warhead,
+            exempt_smarts=exempt_smarts,
+        )
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    toml_text = pol.to_toml()
+    if out:
+        target = Path(out).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(toml_text, encoding="utf-8")
+        if json_out:
+            _print_json({"policy_toml": str(target), "policy": pol.to_dict()})
+        else:
+            console.print(f"Wrote 5-axis policy to {target}")
+        return
+
+    if json_out:
+        _print_json(pol.to_dict())
+        return
+    typer.echo(toml_text)
+
+
+@policy_app.command("show")
+def policy_show(
+    policy_file: str = typer.Argument(
+        ..., help="Path to a policy.toml file to inspect and validate."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON representation."),
+) -> None:
+    """Load, validate, and display a policy.toml file."""
+    try:
+        pol = load_policy_toml(policy_file)
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+    if json_out:
+        _print_json(pol.to_dict())
+        return
+    table = Table(title=f"Policy: {pol.name}", show_header=True)
+    table.add_column("Family / Axis", style="bold")
+    table.add_column("Mode / Value")
+    table.add_column("Rationale")
+    table.add_row(
+        "Axes",
+        f"modality={pol.modality}, route={pol.route}, stage={pol.stage}, assay={pol.assay}",
+        pol.selection_reason,
+    )
+    for fam in ALERT_FAMILIES:
+        table.add_row(
+            fam, pol.family_modes.get(fam, "off"), pol.family_rationales.get(fam, "")
+        )
+    console.print(table)
+
+
 @app.command()
 def doctor(
     site_config: str | None = typer.Option(
@@ -69,7 +199,7 @@ def doctor(
         False, "--json", help="Emit machine-readable JSON report."
     ),
 ) -> None:
-    """Check environment health, cross-platform rules, stock indices, and neighboring Kit CLIs."""
+    """Check environment health, cross-platform rules, ChEMBL RingSystems, stock indices, and Kit CLIs."""
     settings = load_settings(site_config)
     resolved_stock_dir = settings.resolve_stock_dir(stock_dir)
     buyables_sqlite = settings.resolve_buyables_sqlite()
@@ -77,6 +207,9 @@ def doctor(
         stock_dir=resolved_stock_dir, buyables_sqlite=buyables_sqlite
     ).load()
     common_rules = load_common_alerts()
+    pg_rules = load_protecting_groups()
+    rm_rules = load_reactive_metabolite_rules()
+    ring_freqs = load_ring_system_frequencies()
     mm_ver, mm_motifs = load_modern_medchem_panel()
 
     def _pkg_version(name: str) -> str | None:
@@ -88,6 +221,7 @@ def doctor(
             return None
 
     tools_status = {
+        "predict-kit": settings.resolve_executable("predict_kit", "predict-kit"),
         "admetforge": settings.resolve_executable("admetforge", "admetforge"),
         "retrokit": settings.resolve_executable("retrokit", "retrokit"),
         "cofoldkit": settings.resolve_executable("cofoldkit", "cofoldkit"),
@@ -115,7 +249,11 @@ def doctor(
             "pyarrow": _pkg_version("pyarrow"),
         },
         "rules": {
+            "alert_families": list(ALERT_FAMILIES),
             "common_alerts_smarts_count": len(common_rules),
+            "protecting_groups_count": len(pg_rules),
+            "reactive_metabolites_count": len(rm_rules),
+            "chembl_ring_systems_count": len(ring_freqs),
             "modern_medchem_version": mm_ver,
             "modern_medchem_motifs": len(mm_motifs),
             "native_lilly_supported": native_lilly_supported(),
@@ -143,7 +281,13 @@ def doctor(
         "Platform",
         f"{platform.system()} {platform.machine()} / Python {sys.version.split()[0]}",
     )
-    table.add_row("Common Alerts", f"{len(common_rules)} compiled SMARTS rules")
+    table.add_row(
+        "Alert Families",
+        f"{len(ALERT_FAMILIES)} separated families ({len(common_rules)} SMARTS + {len(pg_rules)} PG + {len(rm_rules)} RM)",
+    )
+    table.add_row(
+        "ChEMBL RingSystems", f"{len(ring_freqs)} canonical ring systems + Bredt rule"
+    )
     table.add_row("Modern MedChem", f"{mm_ver} ({len(mm_motifs)} motifs)")
     table.add_row(
         "Lilly Backend",
@@ -166,20 +310,17 @@ def doctor(
 @app.command()
 def presets(
     show: str | None = typer.Option(
-        None, "--show", help="Show full details for one preset."
+        None, "--show", help="Show full 5-axis policy details for one preset."
     ),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON output."),
 ) -> None:
-    """List available modality- and stage-specific filtering presets."""
+    """List available modality- and stage-specific presets (plus auto-selection default)."""
     if show:
         try:
             preset = get_preset(show)
         except KeyError as exc:
             console.print(f"[red]Error:[/red] {exc}")
             raise typer.Exit(code=EXIT_ERROR) from exc
-        if json_out:
-            _print_json(preset.to_dict())
-            return
         _print_json(preset.to_dict())
         return
 
@@ -188,12 +329,17 @@ def presets(
         _print_json([p.to_dict() for p in all_presets])
         return
 
-    table = Table(title="FunnelKit Presets", show_header=True)
+    table = Table(title="FunnelKit Presets (default: auto)", show_header=True)
     table.add_column("Preset", style="bold", no_wrap=True)
-    table.add_column("Modalities")
+    table.add_column("Axes (Modality / Route / Stage)")
     table.add_column("Description")
+    table.add_row(
+        "auto",
+        "inferred / oral|iv / hts|vs",
+        "Default: auto-selects modality and policy from input molecules; override any axis freely.",
+    )
     for p in all_presets:
-        table.add_row(p.name, ", ".join(p.target_modalities), p.description)
+        table.add_row(p.name, f"{p.modality} / {p.route} / {p.stage}", p.description)
     console.print(table)
 
 
@@ -203,12 +349,38 @@ def inspect(
         ..., help="One or more SMILES strings or molecule file paths."
     ),
     preset: str = typer.Option(
-        "hit-triage", "--preset", "-p", help="Preset policy for inspection."
+        "auto", "--preset", "-p", help="Preset name or auto (default)."
+    ),
+    policy: str | None = typer.Option(
+        None, "--policy", help="Optional declarative policy.toml file."
+    ),
+    modality: str | None = typer.Option(
+        None, "--modality", help="Explicit modality axis override."
+    ),
+    route: str | None = typer.Option(
+        None,
+        "--route",
+        help="Explicit route axis (oral, cns, iv, topical, inhaled, chemical-probe).",
+    ),
+    stage: str | None = typer.Option(
+        None,
+        "--stage",
+        help="Explicit stage axis (generative-rl, virtual-screen, hts-hit-triage, hit-to-lead, lead-opt).",
+    ),
+    assay: str | None = typer.Option(
+        None,
+        "--assay",
+        help="Assay format (unknown, biochemical, alphascreen, fluorescence, luciferase, spr, dsf, nmr, cell, xray).",
     ),
     allow_warhead: list[str] | None = typer.Option(
         None,
         "--allow-warhead",
         help="Target warhead name or SMARTS to mask once (repeatable).",
+    ),
+    exempt_smarts: list[str] | None = typer.Option(
+        None,
+        "--exempt-smarts",
+        help="Pharmacophore name or SMARTS to protect from alerts (repeatable).",
     ),
     lilly_backend: str = typer.Option(
         "auto", "--lilly-backend", help="Lilly backend: auto, native, or rdkit_compat."
@@ -229,7 +401,13 @@ def inspect(
         report = inspect_molecules(
             targets,
             preset_name=preset,
+            policy_path=policy,
+            modality=modality,
+            route=route,
+            stage=stage,
+            assay=assay,
             allow_warheads=allow_warhead,
+            exempt_smarts=exempt_smarts,
             lilly_backend=lilly_backend,
             settings=settings,
             stock_dir=stock_dir,
@@ -243,37 +421,36 @@ def inspect(
         return
 
     table = Table(
-        title=f"FunnelKit Inspect (preset={preset}, lilly={report['lilly_backend']})",
+        title=f"FunnelKit Inspect (policy={report['preset']}, lilly={report['lilly_backend']})",
         show_header=True,
     )
     table.add_column("ID", style="bold")
-    table.add_column("Modality")
-    table.add_column("MW / cLogP / TPSA")
-    table.add_column("CNS MPO / QED / SA")
-    table.add_column("Alerts (Raw->Eff)")
-    table.add_column("Stock / CRO Flags")
+    table.add_column("Modality / Ion")
+    table.add_column("MW / cLogP / PFI")
+    table.add_column("CNS MPO / QED / IMHB")
+    table.add_column("Gate / Alerts")
+    table.add_column("Stock / CRO")
     for m in report["molecules"]:
         ph = m["physichem"]
         mod = m["modality"]
         al = m["alerts"]
         st = m["stock"]
         cro = m["cro"]
-        raw_c = al["raw"]["total_common_alert_hits"] if al["raw"] else 0
         eff_c = al["effective"]["total_common_alert_hits"] if al["effective"] else 0
-        lilly_d = al["effective"]["lilly_demerit"] if al["effective"] else None
-        stock_str = (
-            "exact"
-            if st["in_stock_exact"]
-            else ("core" if st["in_stock_core"] else "no")
+        gate = "PASS" if m["survived"] else f"FAIL:{m['first_rejection_code']}"
+        price_s = (
+            f" (${st['min_price_usd_per_g']}/g)"
+            if st.get("min_price_usd_per_g")
+            else ""
         )
         cro_str = ", ".join(cro["cro_red_flags"]) if cro["cro_red_flags"] else "clean"
         table.add_row(
             str(m["mol_idx"]),
-            f"{mod['primary_modality']} (q={mod['formal_charge']})",
-            f"{ph['mw']} / {ph['clogp']} / {ph['tpsa']}",
-            f"{ph['cns_mpo']} / {ph['qed']} / {ph['sa_score']}",
-            f"{raw_c}->{eff_c} (Lilly={lilly_d})",
-            f"stock={stock_str}; {cro_str}",
+            f"{mod['primary_modality']} / {ph['ionization_class']}",
+            f"{ph['mw']} / {ph['clogp']} / {ph['pfi']}",
+            f"{ph['cns_mpo']} / {ph['qed']} / {ph['imhb_count']}",
+            f"{gate} (hits={eff_c})",
+            f"{st['procurement_status']}{price_s}; {cro_str}",
         )
     console.print(table)
 
@@ -287,16 +464,39 @@ def calibrate(
         None, "--decoys", "-d", help="Optional negative controls or background set."
     ),
     preset: str = typer.Option(
-        "hit-triage", "--preset", "-p", help="Preset to audit against controls."
+        "auto", "--preset", "-p", help="Preset to audit or auto (default)."
+    ),
+    policy: str | None = typer.Option(
+        None, "--policy", help="Optional declarative policy.toml file."
+    ),
+    modality: str | None = typer.Option(
+        None, "--modality", help="Explicit modality axis override."
+    ),
+    route: str | None = typer.Option(
+        None, "--route", help="Explicit route axis override."
+    ),
+    stage: str | None = typer.Option(
+        None, "--stage", help="Explicit stage axis override."
+    ),
+    assay: str | None = typer.Option(
+        None, "--assay", help="Explicit assay format override."
     ),
     allow_warhead: list[str] | None = typer.Option(
         None, "--allow-warhead", help="Target warhead name or SMARTS to mask once."
+    ),
+    exempt_smarts: list[str] | None = typer.Option(
+        None,
+        "--exempt-smarts",
+        help="Pharmacophore name or SMARTS to protect from alerts.",
     ),
     lilly_backend: str = typer.Option(
         "auto", "--lilly-backend", help="Lilly backend: auto, native, or rdkit_compat."
     ),
     out: str | None = typer.Option(
-        None, "--out", "-o", help="Optional directory to save calibration.json."
+        None,
+        "--out",
+        "-o",
+        help="Optional directory to save calibration.json and policy.toml.",
     ),
     site_config: str | None = typer.Option(
         None, "--site-config", help="Optional funnelkit.toml override."
@@ -305,13 +505,19 @@ def calibrate(
         False, "--json", help="Emit JSON calibration report."
     ),
 ) -> None:
-    """Batch-0 calibration: verify active retention, decoy rejection, and rules cutting your series."""
+    """3-point Batch-0 calibration: active retention, decoy enrichment, FDA drug FPR, and unique_kills_by_rule."""
     try:
         report = calibrate_preset(
             actives,
             decoys_path=decoys,
             preset_name=preset,
+            policy_path=policy,
+            modality=modality,
+            route=route,
+            stage=stage,
+            assay=assay,
             allow_warheads=allow_warhead,
+            exempt_smarts=exempt_smarts,
             lilly_backend=lilly_backend,
             out_dir=out,
             site_config=site_config,
@@ -325,17 +531,21 @@ def calibrate(
         return
 
     act = report["actives"]
+    fda = report["approved_drugs_benchmark"]
     console.print(
-        f"[bold]Calibration ({preset}):[/bold] Actives survived {act['survived']}/{act['total']} ({act['survival_rate'] * 100:.1f}%)"
+        f"[bold]Calibration ({report['preset']}):[/bold] Actives survived {act['survived']}/{act['total']} ({act['survival_rate'] * 100:.1f}%)"
+    )
+    console.print(
+        f"Approved FDA ref ({fda['reference_count']} drugs): survival={fda['survival_rate'] * 100:.1f}% (FPR={fda['overall_fpr'] * 100:.1f}%)"
     )
     if report["decoys"]:
         dec = report["decoys"]
         console.print(
             f"Decoys rejected {dec['rejected']}/{dec['total']} ({dec['rejection_rate'] * 100:.1f}%), enrichment={report['enrichment_ratio']}"
         )
-    if act["rules_cutting_set"]:
-        console.print("Top rules cutting actives:")
-        for item in act["rules_cutting_set"][:8]:
+    if act["unique_kills_by_rule"]:
+        console.print("Unique kills on actives (single-rule drops):")
+        for item in act["unique_kills_by_rule"][:6]:
             console.print(f"  - {item['rule']}: {item['count']}")
     if report["recommendations"]:
         console.print("Recommendations:")
@@ -355,15 +565,43 @@ def run(
         help="Deterministic output directory (exact path, no auto-numbering).",
     ),
     preset: str = typer.Option(
-        "hit-triage", "--preset", "-p", help="Filtering preset name."
+        "auto", "--preset", "-p", help="Filtering preset name or auto (default)."
+    ),
+    policy: str | None = typer.Option(
+        None, "--policy", help="Optional declarative policy.toml file."
     ),
     modality: str | None = typer.Option(
-        None, "--modality", help="Explicit modality label override."
+        None, "--modality", help="Explicit modality axis override."
+    ),
+    route: str | None = typer.Option(
+        None,
+        "--route",
+        help="Route/compartment axis (oral, cns, iv, topical, inhaled, chemical-probe).",
+    ),
+    stage: str | None = typer.Option(
+        None,
+        "--stage",
+        help="Project stage axis (generative-rl, virtual-screen, hts-hit-triage, hit-to-lead, lead-opt).",
+    ),
+    assay: str | None = typer.Option(
+        None,
+        "--assay",
+        help="Assay format (unknown, biochemical, alphascreen, fluorescence, luciferase, spr, dsf, nmr, cell, xray).",
+    ),
+    commercial_only: bool | None = typer.Option(
+        None,
+        "--commercial-only/--no-commercial-only",
+        help="Enforce commercial-clean endpoints and engines.",
     ),
     allow_warhead: list[str] | None = typer.Option(
         None,
         "--allow-warhead",
         help="Target warhead name or SMARTS to mask once (repeatable).",
+    ),
+    exempt_smarts: list[str] | None = typer.Option(
+        None,
+        "--exempt-smarts",
+        help="Pharmacophore name or SMARTS to protect from alerts (repeatable).",
     ),
     reference_actives: str | None = typer.Option(
         None,
@@ -414,7 +652,7 @@ def run(
         False, "--json", help="Emit manifest JSON to stdout."
     ),
 ) -> None:
-    """Run the FunnelKit pipeline into an exact output directory with unified registry and manifest."""
+    """Run the 5-axis FunnelKit pipeline into an exact output directory with unified registry and manifest."""
     checks = (
         [c.strip() for c in crosscheck.split(",") if c.strip()] if crosscheck else []
     )
@@ -423,8 +661,14 @@ def run(
             mols,
             out,
             preset_name=preset,
+            policy_path=policy,
             modality_override=modality,
+            route=route,
+            stage=stage,
+            assay=assay,
+            commercial_only=commercial_only,
             allow_warheads=allow_warhead,
+            exempt_smarts=exempt_smarts,
             reference_actives_path=reference_actives,
             patent_table_path=patent_table,
             crosschecks=checks,
@@ -446,14 +690,168 @@ def run(
     else:
         c = manifest["counts"]
         console.print(
-            f"[bold]FunnelKit run complete ({manifest['status']}):[/bold] {c['survived']}/{c['processed_rows']} survived (valid={c['parse_valid']}, preset={preset})"
+            f"[bold]FunnelKit run complete ({manifest['status']}):[/bold] {c['survived']}/{c['processed_rows']} survived (valid={c['parse_valid']}, policy={manifest['preset']})"
         )
+        console.print(f"Policy:   {manifest['policy']['selection_reason']}")
         console.print(f"Manifest: {manifest['artifacts']['manifest_json']}")
         console.print(f"Registry: {manifest['artifacts']['registry_csv']}")
         if manifest["degraded_oracles"]:
             console.print(
                 f"[yellow]Degraded optional oracles:[/yellow] {manifest['degraded_oracles']}"
             )
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
+
+@app.command("export")
+def export_cmd(
+    source: str = typer.Argument(
+        ..., help="FunnelKit run directory or molecules.csv/parquet file."
+    ),
+    target: str = typer.Option(
+        ..., "--for", help="Target Kit tool: cofoldkit or retrokit."
+    ),
+    out: str = typer.Option(
+        ..., "--out", "-o", help="Output directory for exported manifests/specs."
+    ),
+    top_n: int = typer.Option(
+        50, "--top-n", "-n", min=1, help="Maximum top surviving molecules to export."
+    ),
+    protein: str | None = typer.Option(
+        None, "--protein", help="[cofoldkit] Receptor FASTA/PDB/CIF path."
+    ),
+    af3_json: str | None = typer.Option(
+        None, "--af3-json", help="[cofoldkit] Receptor AF3 JSON path."
+    ),
+    ccd: str | None = typer.Option(
+        None, "--ccd", help="[cofoldkit] Cofactor/metal CCD codes."
+    ),
+    models: str | None = typer.Option(
+        None,
+        "--models",
+        help="[cofoldkit] Engine list (default: boltz;openfold3;protenix).",
+    ),
+    n_models: int = typer.Option(1, "--n-models", help="[cofoldkit] Models per seed."),
+    seeds: str = typer.Option("42", "--seeds", help="[cofoldkit] Seed list."),
+    commercial_only: bool = typer.Option(
+        True,
+        "--commercial-only/--no-commercial-only",
+        help="[cofoldkit] Block non-commercial AF3.",
+    ),
+    msa: str = typer.Option(
+        "auto", "--msa", help="[cofoldkit] MSA mode (auto, local, none)."
+    ),
+    confidential: bool = typer.Option(
+        False,
+        "--confidential",
+        help="[cofoldkit] Warn if --msa auto may send sequences externally.",
+    ),
+    include_in_stock: bool = typer.Option(
+        False,
+        "--include-in-stock",
+        help="[retrokit] Export In-Stock molecules too (default skips them).",
+    ),
+    engine: str = typer.Option(
+        "retrochimera",
+        "--engine",
+        help="[retrokit] Primary CASP engine (retrochimera or aizynthfinder).",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit export manifest JSON."),
+) -> None:
+    """Export filtered FunnelKit shortlist into native CofoldKit or RetroKit job manifests."""
+    t_low = target.strip().lower()
+    try:
+        if t_low == "cofoldkit":
+            manifest = export_for_cofoldkit(
+                source,
+                out,
+                protein=protein,
+                af3_json=af3_json,
+                ccd=ccd,
+                models=models,
+                n_models=n_models,
+                seeds=seeds,
+                top_n=top_n,
+                commercial_only=commercial_only,
+                msa_mode=msa,
+                confidential=confidential,
+            )
+        elif t_low == "retrokit":
+            manifest = export_for_retrokit(
+                source,
+                out,
+                top_n=top_n,
+                include_in_stock=include_in_stock,
+                engine=engine,
+            )
+        else:
+            raise ValueError(
+                f"Unsupported --for target {target!r}. Use 'cofoldkit' or 'retrokit'."
+            )
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    if json_out:
+        _print_json(manifest)
+        return
+    console.print(
+        f"[bold]Exported for {t_low}:[/bold] {json.dumps(manifest, indent=2)}"
+    )
+
+
+@app.command("ingest")
+def ingest_cmd(
+    source: str = typer.Argument(
+        ..., help="FunnelKit run directory or molecules.csv/parquet file to enrich."
+    ),
+    cofoldkit_dir: str | None = typer.Option(
+        None,
+        "--cofoldkit",
+        help="CofoldKit output directory containing report.json / batch_status.json.",
+    ),
+    retrokit_path: str | None = typer.Option(
+        None, "--retrokit", help="RetroKit retrokit-report-v1 JSON file or directory."
+    ),
+    posebusters: bool = typer.Option(
+        True,
+        "--posebusters/--no-posebusters",
+        help="Run PoseBusters 3D QC when ingesting CofoldKit structures.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit ingest summary JSON."),
+) -> None:
+    """Ingest CofoldKit 3D reports or RetroKit retrokit-report-v1 outputs back into the FunnelKit registry."""
+    if not cofoldkit_dir and not retrokit_path:
+        console.print(
+            "[red]Error:[/red] Pass --cofoldkit <dir> and/or --retrokit <path>."
+        )
+        raise typer.Exit(code=EXIT_ERROR)
+    results: list[dict[str, Any]] = []
+    exit_code = 0
+    try:
+        if cofoldkit_dir:
+            ec, rep = ingest_cofoldkit(
+                source, cofoldkit_dir, run_posebusters=posebusters
+            )
+            results.append(rep)
+            exit_code = max(exit_code, ec)
+        if retrokit_path:
+            ec, rep = ingest_retrokit(source, retrokit_path)
+            results.append(rep)
+            exit_code = max(exit_code, ec)
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    payload = (
+        results[0]
+        if len(results) == 1
+        else {"exit_code": exit_code, "ingested": results}
+    )
+    if json_out:
+        _print_json(payload)
+    else:
+        console.print(json.dumps(payload, indent=2))
     if exit_code != 0:
         raise typer.Exit(code=exit_code)
 
@@ -484,7 +882,19 @@ def select(
         help="Tanimoto distance radius if clustering is recomputed.",
     ),
     score_col: str = typer.Option(
-        "composite_score", "--score-col", help="Ranking column name."
+        "composite_score", "--score-col", help="Ranking column name for scalar mode."
+    ),
+    pareto: bool = typer.Option(
+        False,
+        "--pareto",
+        help="Use 4-axis Pareto front selection (3D, ADMET, Synthesis, MedChem) with crowding distance.",
+    ),
+    ood_quota: float = typer.Option(
+        0.15,
+        "--ood-quota",
+        min=0.0,
+        max=0.5,
+        help="Fraction of Pareto slots reserved for strong-3D/synthesizable OOD chemotypes.",
     ),
     mmp: bool = typer.Option(
         True,
@@ -502,7 +912,7 @@ def select(
     ),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON selection summary."),
 ) -> None:
-    """Select a diverse top-N shortlist with Murcko scaffold and Tanimoto cluster quotas."""
+    """Select a diverse top-N shortlist (scalar or 4-axis Pareto front with OOD novelty quota)."""
     try:
         report = select_candidates(
             source,
@@ -511,6 +921,8 @@ def select(
             max_per_cluster=max_per_cluster,
             tanimoto_radius=tanimoto_radius,
             score_column=score_col,
+            pareto=pareto,
+            ood_quota=ood_quota,
             compute_mmp=mmp,
             out_dir=out,
             sdf_path=sdf,
@@ -522,12 +934,10 @@ def select(
     if json_out:
         _print_json(report)
         return
-
     console.print(
-        f"[bold]Selected {report['selected_count']}/{n} candidates[/bold] "
-        f"across {report['distinct_scaffolds']} Murcko scaffolds and "
-        f"{report['distinct_tanimoto_clusters']} Tanimoto clusters "
-        f"(MMP pairs: {report['mmp_pair_count']})."
+        f"[bold]Selected ({report['mode']}):[/bold] {report['selected_count']}/{report['requested']} molecules "
+        f"({report['distinct_scaffolds']} scaffolds, {report['distinct_tanimoto_clusters']} clusters, "
+        f"ood_quota_filled={report['ood_novelty_quota_filled']}, mmp_pairs={report['mmp_pair_count']})"
     )
     if report["artifacts"]["selected_csv"]:
         console.print(f"CSV: {report['artifacts']['selected_csv']}")
@@ -535,5 +945,9 @@ def select(
         console.print(f"SDF: {report['artifacts']['selected_sdf']}")
 
 
-if __name__ == "__main__":
+def main() -> None:
     app()
+
+
+if __name__ == "__main__":
+    main()

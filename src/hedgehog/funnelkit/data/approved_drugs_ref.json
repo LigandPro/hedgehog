@@ -1,0 +1,293 @@
+{
+  "version": "fda-ref-v1",
+  "drugs": [
+    {
+      "name": "aspirin",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CC(=O)Oc1ccccc1C(=O)O"
+    },
+    {
+      "name": "ibuprofen",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+    },
+    {
+      "name": "acetaminophen",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CC(=O)Nc1ccc(O)cc1"
+    },
+    {
+      "name": "atorvastatin",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CC[C@@H](O)C[C@@H](O)CC(=O)O"
+    },
+    {
+      "name": "imatinib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2cccnc2)n1"
+    },
+    {
+      "name": "sildenafil",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CCCc1nn(C)c2c(=O)[nH]c(-c3cc(S(=O)(=O)N4CCN(C)CC4)ccc3OCC)nc12"
+    },
+    {
+      "name": "apixaban",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "COc1ccc(-n2nc(C(N)=O)c3c2C(=O)N(c2ccc(N4CCCCC4=O)cc2)CC3)cc1"
+    },
+    {
+      "name": "sitagliptin",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "N[C@@H](CC(=O)N1CCn2c(nnc2C(F)(F)F)C1)Cc1cc(F)c(F)cc1F"
+    },
+    {
+      "name": "celecoxib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "Cc1ccc(-c2cc(C(F)(F)F)nn2-c2ccc(S(N)(=O)=O)cc2)cc1"
+    },
+    {
+      "name": "losartan",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CCCCc1nc(Cl)c(CO)n1Cc1ccc(-c2ccccc2-c2nnn[nH]2)cc1"
+    },
+    {
+      "name": "metformin",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CN(C)C(=N)NC(=N)N"
+    },
+    {
+      "name": "omeprazole",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "COc1ccc2[nH]c(S(=O)Cc3ncc(C)c(OC)c3C)nc2c1"
+    },
+    {
+      "name": "gefitinib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1"
+    },
+    {
+      "name": "erlotinib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "COCCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC"
+    },
+    {
+      "name": "rivaroxaban",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "O=C1OCCN1c1ccc(N2C[C@H](CNC(=O)c3ccc(Cl)s3)OC2=O)cc1"
+    },
+    {
+      "name": "tofacitinib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "C[C@@H]1CCN(C(=O)CC#N)C[C@@H]1N(C)c1ncnc2[nH]ccc12"
+    },
+    {
+      "name": "palbociclib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CC(=O)c1c(C)c2cnc(Nc3ccc(N4CCNCC4)cn3)nc2n(C2CCCC2)c1=O"
+    },
+    {
+      "name": "ruxolitinib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "N#CC[C@H](C1CCCC1)n1cc(-c2ncnc3[nH]ccc23)cn1"
+    },
+    {
+      "name": "baricitinib",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CCS(=O)(=O)N1CC(CC#N)(n2cc(-c3ncnc4[nH]ccc34)cn2)C1"
+    },
+    {
+      "name": "venetoclax",
+      "modality": "small-molecule",
+      "route": "oral",
+      "smiles": "CC1(C)CCC(CN2CCN(c3ccc(C(=O)NS(=O)(=O)c4ccc(NCC5CCOCC5)c([N+](=O)[O-])c4)c(Oc4cnc5[nH]ccc5c4)c3)CC2)=C(c2ccc(Cl)cc2)C1"
+    },
+    {
+      "name": "diazepam",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "CN1C(=O)CN=C(c2ccccc2)c2cc(Cl)ccc21"
+    },
+    {
+      "name": "fluoxetine",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "CNCCC(Oc1ccc(C(F)(F)F)cc1)c1ccccc1"
+    },
+    {
+      "name": "sertraline",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "CN[C@H]1CC[C@@H](c2ccc(Cl)c(Cl)c2)c2ccccc21"
+    },
+    {
+      "name": "haloperidol",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "O=C(CCCN1CCC(O)(c2ccc(Cl)cc2)CC1)c1ccc(F)cc1"
+    },
+    {
+      "name": "olanzapine",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "Cc1cc2c(s1)Nc1ccccc1N=C2N1CCN(C)CC1"
+    },
+    {
+      "name": "donepezil",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "COc1cc2c(cc1OC)C(=O)C(CC1CCN(Cc3ccccc3)CC1)C2"
+    },
+    {
+      "name": "zolpidem",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "Cc1ccc(-c2nc3ccc(C)cn3c2CC(=O)N(C)C)cc1"
+    },
+    {
+      "name": "carbamazepine",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "NC(=O)N1c2ccccc2C=Cc2ccccc21"
+    },
+    {
+      "name": "lamotrigine",
+      "modality": "small-molecule",
+      "route": "cns",
+      "smiles": "Nc1nnc(-c2cccc(Cl)c2Cl)c(N)n1"
+    },
+    {
+      "name": "caffeine",
+      "modality": "fragment",
+      "route": "cns",
+      "smiles": "Cn1c(=O)c2c(ncn2C)n(C)c1=O"
+    },
+    {
+      "name": "osimertinib",
+      "modality": "covalent",
+      "route": "oral",
+      "smiles": "C=CC(=O)Nc1cc(Nc2nccc(-c3cn(C)c4ccccc34)n2)c(OC)cc1N(C)CCN(C)C"
+    },
+    {
+      "name": "ibrutinib",
+      "modality": "covalent",
+      "route": "oral",
+      "smiles": "C=CC(=O)N1CCC[C@H](n2nc(-c3ccc(Oc4ccccc4)cc3)c3c(N)ncnc32)C1"
+    },
+    {
+      "name": "afatinib",
+      "modality": "covalent",
+      "route": "oral",
+      "smiles": "CN(C)C/C=C/C(=O)Nc1cc2c(Nc3ccc(F)c(Cl)c3)ncnc2cc1O[C@H]1CCOC1"
+    },
+    {
+      "name": "sotorasib",
+      "modality": "covalent",
+      "route": "oral",
+      "smiles": "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@H](C)C1"
+    },
+    {
+      "name": "acalabrutinib",
+      "modality": "covalent",
+      "route": "oral",
+      "smiles": "CC#CC(=O)N1CCC[C@H]1c1nc(-c2ccc(C(=O)Nc3ccccn3)cc2)c2c(N)nccn12"
+    },
+    {
+      "name": "nirmatrelvir",
+      "modality": "covalent",
+      "route": "oral",
+      "smiles": "CC1(C)[C@@H]2[C@H]1[C@H](C(=O)N[C@@H](C#N)C[C@@H]1CCNC1=O)N(C(=O)[C@H](NC(=O)C(F)(F)F)C(C)(C)C)C2"
+    },
+    {
+      "name": "lorlatinib",
+      "modality": "macrocycle",
+      "route": "cns",
+      "smiles": "C[C@H]1Oc2cc(cnc2N)-c2c(C#N)nn(C)c2CN(C)C(=O)c2ccc(F)cc21"
+    },
+    {
+      "name": "erythromycin",
+      "modality": "macrocycle",
+      "route": "oral",
+      "smiles": "CC[C@H]1OC(=O)[C@H](C)[C@@H](O[C@H]2C[C@@](C)(OC)[C@@H](O)[C@H](C)O2)[C@H](C)[C@@H](O[C@@H]2O[C@H](C)C[C@@H](N(C)C)[C@H]2O)[C@](C)(O)C[C@@H](C)C(=O)[C@H](C)[C@@H](O)[C@]1(C)O"
+    },
+    {
+      "name": "cyclosporine_like_macrocycle",
+      "modality": "macrocycle",
+      "route": "oral",
+      "smiles": "CC1NC(=O)C(CC(C)C)NC(=O)C(C(C)C)NC(=O)C(Cc2ccccc2)NC(=O)C(C)NC(=O)C1"
+    },
+    {
+      "name": "pacritinib",
+      "modality": "macrocycle",
+      "route": "oral",
+      "smiles": "c1cc2c(cc1OCCCN1CCCC1)OCCOCCCc1cccc(c1)Nc1nccc-2n1"
+    },
+    {
+      "name": "theophylline",
+      "modality": "fragment",
+      "route": "oral",
+      "smiles": "Cn1c(=O)c2[nH]cnc2n(C)c1=O"
+    },
+    {
+      "name": "isoniazid",
+      "modality": "fragment",
+      "route": "oral",
+      "smiles": "NNC(=O)c1ccncc1"
+    },
+    {
+      "name": "allopurinol",
+      "modality": "fragment",
+      "route": "oral",
+      "smiles": "O=c1[nH]cnc2[nH]ncc12"
+    },
+    {
+      "name": "metronidazole",
+      "modality": "fragment",
+      "route": "oral",
+      "smiles": "Cc1ncc([N+](=O)[O-])n1CCO"
+    },
+    {
+      "name": "levetiracetam",
+      "modality": "fragment",
+      "route": "cns",
+      "smiles": "CC[C@@H](C(N)=O)N1CCCC1=O"
+    },
+    {
+      "name": "gabapentin",
+      "modality": "fragment",
+      "route": "cns",
+      "smiles": "NCC1(CC(=O)O)CCCCC1"
+    },
+    {
+      "name": "memantine",
+      "modality": "fragment",
+      "route": "cns",
+      "smiles": "CC12CC3CC(C)(C1)CC(N)(C3)C2"
+    },
+    {
+      "name": "amantadine",
+      "modality": "fragment",
+      "route": "cns",
+      "smiles": "NC12CC3CC(CC(C3)C1)C2"
+    }
+  ]
+}

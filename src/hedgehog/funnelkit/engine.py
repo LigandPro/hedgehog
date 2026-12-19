@@ -1,4 +1,4 @@
-"""FunnelKit execution engine: inspect, calibrate, run, and select with unified registry & manifest."""
+"""FunnelKit execution engine: 5-axis policy, inspect, 3-point calibrate, run, export/ingest, and Pareto select."""
 
 from __future__ import annotations
 
@@ -16,7 +16,11 @@ from rdkit import Chem
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from hedgehog.funnelkit import __version__
-from hedgehog.funnelkit.alerts import evaluate_dual_track_alerts
+from hedgehog.funnelkit.alerts import (
+    ASSAY_RELEVANT_RULESETS,
+    ASSAY_RISK_GUIDANCE,
+    evaluate_dual_track_alerts,
+)
 from hedgehog.funnelkit.cro import evaluate_cro_red_flags
 from hedgehog.funnelkit.crosscheck import (
     run_admetforge_crosscheck,
@@ -30,20 +34,30 @@ from hedgehog.funnelkit.modern_medchem import (
     evaluate_modern_motifs,
     summarize_modern_coverage,
 )
-from hedgehog.funnelkit.presets import FunnelPreset, get_preset
+from hedgehog.funnelkit.policy import FilterPolicy
+from hedgehog.funnelkit.presets import resolve_policy
 from hedgehog.funnelkit.selection import (
     assign_clusters_and_novelty,
     find_single_cut_mmp_pairs,
     select_diverse_shortlist,
+    select_pareto_shortlist,
     write_shortlist_sdf,
 )
 from hedgehog.funnelkit.settings import FunnelKitSettings, load_settings
-from hedgehog.funnelkit.stock import StockCatalogIndex, compute_inchikeys
+from hedgehog.funnelkit.stock import (
+    StockCatalogIndex,
+    classify_procurement_status,
+    compute_inchikeys,
+)
 
-MANIFEST_SCHEMA_VERSION = "1.0.0"
+MANIFEST_SCHEMA_VERSION = "2.0.0"
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_PARTIAL = 2
+
+_APPROVED_DRUGS_PATH = (
+    Path(__file__).resolve().parent / "data" / "approved_drugs_ref.json"
+)
 
 _LARGEST_FRAG = rdMolStandardize.LargestFragmentChooser()
 _NORMALIZER = rdMolStandardize.Normalizer()
@@ -208,7 +222,7 @@ def standardize_molecule(
     allow_metals: bool = False,
     keep_largest_fragment: bool = True,
 ) -> tuple[Chem.Mol | None, str | None, str | None]:
-    """Parse and standardize one SMILES string preserving stereochemistry. Returns (mol, std_smiles, error_code)."""
+    """Parse and standardize one SMILES string preserving stereochemistry."""
     text = (smiles_raw or "").strip()
     if not text:
         return None, None, "empty_smiles"
@@ -219,11 +233,10 @@ def standardize_molecule(
         mol = Chem.RemoveHs(mol)
         if not allow_metals:
             mol = _METAL_DISCONNECTOR.Disconnect(mol)
-        if keep_largest_fragment and len(Chem.GetMolFrags(mol)) > 1:
-            mol = _LARGEST_FRAG.choose(mol)
-        if not allow_metals:
             mol = _NORMALIZER.normalize(mol)
             mol = _REIONIZER.reionize(mol)
+            if keep_largest_fragment and len(Chem.GetMolFrags(mol)) > 1:
+                mol = _LARGEST_FRAG.choose(mol)
         Chem.SanitizeMol(mol)
         std_smi = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         return mol, std_smi, None
@@ -246,23 +259,52 @@ def _disallowed_elements(mol: Chem.Mol, allowed: tuple[str, ...]) -> list[str]:
     )
 
 
-def _compute_composite_score(
-    row: dict[str, Any],
-    preset: FunnelPreset,
-) -> float:
-    weights = preset.ranking_weights or {
-        "qed": 0.30,
-        "sa_desirability": 0.20,
+def _collect_counterscreen_flags(
+    *,
+    policy: FilterPolicy,
+    scores: dict[str, Any],
+    alerts: dict[str, Any],
+    cro: dict[str, Any],
+) -> list[str]:
+    """Collect actionable experimental counterscreen flags from soft/advisory risk families."""
+    flags: set[str] = set(alerts.get("assay_risk_flags") or [])
+    if scores.get("aggregation_risk"):
+        flags.add("aggregation_risk")
+    if scores.get("cad_phospholipidosis_risk"):
+        flags.add("cad_phospholipidosis_risk")
+    if str(scores.get("herg_risk_proxy") or "") in {"moderate", "high"}:
+        flags.add("herg_risk_proxy")
+    if scores.get("phototoxicity_risk"):
+        flags.add("phototoxicity_risk")
+    if str(scores.get("pfi_risk_tier") or "") == "high":
+        flags.add("pfi_high_risk")
+    if policy.route == "cns" and scores.get("has_carboxylic_acid"):
+        flags.add("cns_carboxylic_acid_bbb_risk")
+    if any("dsc_" in f or "energetic_" in f for f in (cro.get("cro_red_flags") or [])):
+        flags.add("dsc_energetic_risk")
+    return sorted(flags)
+
+
+def _compute_composite_score(row: dict[str, Any], policy: FilterPolicy) -> float:
+    weights = policy.ranking_weights or {
+        "qed": 0.25,
+        "pfi_desirability": 0.15,
+        "sa_desirability": 0.15,
         "stock_bonus": 0.20,
-        "alert_cleanliness": 0.20,
+        "alert_cleanliness": 0.15,
         "modern_motif_bonus": 0.10,
     }
     qed_val = float(row.get("qed") or 0.0)
+    cns_val = max(0.0, min(1.0, float(row.get("cns_mpo") or 0.0) / 6.0))
+    pfi_raw = row.get("pfi")
+    pfi_des = (
+        0.5 if pfi_raw is None else max(0.0, min(1.0, (8.0 - float(pfi_raw)) / 5.0))
+    )
+    imhb_n = int(row.get("imhb_count") or 0)
+    imhb_bonus = min(1.0, imhb_n / 3.0)
+
     sa_raw = row.get("sa_score")
-    if sa_raw is None:
-        sa_des = 0.5
-    else:
-        sa_des = max(0.0, min(1.0, (10.0 - float(sa_raw)) / 9.0))
+    sa_des = 0.5 if sa_raw is None else max(0.0, min(1.0, (6.5 - float(sa_raw)) / 4.5))
     if row.get("in_stock_exact"):
         sa_des = max(sa_des, 0.95)
         stock_bonus = 1.0
@@ -272,42 +314,268 @@ def _compute_composite_score(
     else:
         stock_bonus = 0.0
 
-    n_alerts = int(row.get("alerts_masked_count") or 0)
-    n_cro = int(row.get("cro_red_flag_count") or 0)
-    alert_clean = max(0.0, 1.0 - 0.12 * n_alerts - 0.15 * n_cro)
-    modern_bonus = 1.0 if int(row.get("modern_motif_count") or 0) > 0 else 0.0
-    cns_norm = max(0.0, min(1.0, float(row.get("cns_mpo") or 0.0) / 6.0))
+    eff_hits = int(row.get("eff_common_alert_hits") or 0)
+    alert_clean = max(0.0, 1.0 - 0.14 * min(eff_hits, 6))
+    # Apply soft penalties when families are configured in soft_penalize mode
+    if policy.family_modes.get("bioactivation_genotox") == "soft_penalize":
+        if row.get("genotox_hit"):
+            alert_clean *= 0.55
+        elif row.get("reactive_metabolite_hit"):
+            alert_clean *= 0.85
+    if policy.family_modes.get("developability_risk") == "soft_penalize":
+        if row.get("cad_phospholipidosis_risk"):
+            alert_clean *= 0.85
+        if str(row.get("herg_risk_proxy") or "") == "high":
+            alert_clean *= 0.80
+        if row.get("phototoxicity_risk"):
+            alert_clean *= 0.85
+    if policy.family_modes.get("synthesis_cro") == "soft_penalize":
+        cro_n = int(row.get("cro_red_flag_count") or 0)
+        if cro_n > 0 and not row.get("stock_mitigates_complexity"):
+            alert_clean *= max(0.4, 1.0 - 0.12 * cro_n)
+
+    mm_count = int(row.get("modern_motif_count") or 0)
+    modern_bonus = min(1.0, mm_count / 2.0)
+    metal_bonus = 1.0 if row.get("metal_charge_ok", True) else 0.0
 
     components = {
         "qed": qed_val,
+        "cns_mpo": cns_val,
+        "pfi_desirability": pfi_des,
+        "imhb_bonus": imhb_bonus,
         "sa_desirability": sa_des,
         "stock_bonus": stock_bonus,
         "alert_cleanliness": alert_clean,
         "modern_motif_bonus": modern_bonus,
-        "cns_mpo_norm": cns_norm,
+        "metal_charge_bonus": metal_bonus,
     }
     total_w = sum(weights.values()) or 1.0
-    score = sum(weights.get(k, 0.0) * components.get(k, 0.0) for k in weights) / total_w
+    score = sum(components.get(k, 0.0) * w for k, w in weights.items()) / total_w
     return round(score, 4)
+
+
+def _evaluate_record_gates(
+    *,
+    mol: Chem.Mol | None,
+    parse_error: str | None,
+    raw_smiles: str,
+    policy: FilterPolicy,
+    mod_dict: dict[str, Any],
+    scores: dict[str, Any],
+    alerts: dict[str, Any],
+    effective_bounds: dict[str, tuple[float | None, float | None]],
+) -> tuple[bool, str | None, str | None, str | None, list[str], dict[str, Any]]:
+    """Evaluate 5-axis hard gates and return (survived, first_stage, first_code, first_reason, failed_rules, rule_atoms)."""
+    failed_rules: list[str] = []
+    rule_atoms: dict[str, Any] = {}
+    first_stage: str | None = None
+    first_code: str | None = None
+    first_reason: str | None = None
+
+    def _fail(stage: str, code: str, reason: str, atoms: Any = None) -> None:
+        nonlocal first_stage, first_code, first_reason
+        failed_rules.append(code)
+        if atoms:
+            rule_atoms[code] = atoms
+        if first_stage is None:
+            first_stage, first_code, first_reason = stage, code, reason
+
+    # Axis 1: Chemical validity invariants (always hard)
+    if mol is None:
+        _fail(
+            "stage0_parse",
+            parse_error or "invalid_smiles",
+            f"Failed to parse/standardize SMILES: {raw_smiles!r}",
+        )
+        return False, first_stage, first_code, first_reason, failed_rules, rule_atoms
+
+    if _has_radicals(mol):
+        _fail(
+            "stage0_invariants",
+            "radical_detected",
+            "Molecule contains radical electrons",
+        )
+    bad_elems = _disallowed_elements(mol, policy.allowed_atoms)
+    if bad_elems:
+        bad_joined = ",".join(bad_elems)
+        _fail(
+            "stage0_invariants",
+            f"disallowed_elements:{bad_joined}",
+            f"Disallowed elements: {bad_elems}",
+        )
+    if policy.require_single_fragment and len(Chem.GetMolFrags(mol)) > 1:
+        _fail(
+            "stage0_invariants",
+            "multi_fragment_input",
+            "Disconnected multi-fragment molecule",
+        )
+    if policy.check_metal_charge_conservation and not mod_dict.get(
+        "metal_charge_ok", True
+    ):
+        issues = "; ".join(mod_dict.get("metal_charge_issues") or [])
+        _fail(
+            "stage0_invariants",
+            "metal_charge_conservation_failed",
+            issues or "Metal complex formal charge error",
+        )
+
+    eff = alerts.get("effective") or {}
+    ring_info = eff.get("ring_systems") or {}
+    if policy.enforce_bredt and ring_info.get("bredt_violation"):
+        _fail(
+            "stage0_invariants",
+            "invariant:Bredt",
+            "Bridgehead double bond violates Bredt rule",
+            ring_info.get("bredt_atom_indices"),
+        )
+
+    # Axis 2: Modality x Route descriptor bounds
+    for key, (low, high) in effective_bounds.items():
+        val = scores.get(key)
+        if val is None:
+            continue
+        if low is not None and float(val) < low:
+            _fail("stage1_descriptors", f"desc_{key}_low", f"{key}={val} < {low}")
+        if high is not None and float(val) > high:
+            _fail("stage1_descriptors", f"desc_{key}_high", f"{key}={val} > {high}")
+
+    # Axis 3 & 4: Six separated alert families governed by policy.family_modes
+    fmodes = policy.family_modes
+
+    if fmodes.get("chemical_instability") == "hard_reject":
+        if policy.enforce_protecting_groups and eff.get("protecting_group_hit"):
+            pg_atoms = [
+                h.get("atom_indices")
+                for h in (eff.get("protecting_group_hits") or [])
+                if h.get("atom_indices")
+            ]
+            _fail(
+                "stage2_alerts",
+                "alert:ProtectingGroup",
+                "Residual synthesis protecting group detected",
+                pg_atoms,
+            )
+        if int(eff.get("molgraph_severity", 0)) >= policy.molgraph_max_severity:
+            _fail(
+                "stage2_alerts",
+                "alert:MolGraph",
+                f"MolGraph instability severity={eff.get('molgraph_severity')}",
+            )
+        if (
+            policy.enforce_ring_systems
+            and int(ring_info.get("ring_system_unseen_non_macrocycle_count", 0)) > 0
+        ):
+            unseen = ring_info.get("unseen_non_macrocycle_ring_systems") or []
+            unseen_text = ", ".join(unseen[:3])
+            _fail(
+                "stage2_alerts",
+                "alert:RingSystems",
+                f"Unseen ChEMBL ring system(s): {unseen_text}",
+            )
+
+    if fmodes.get("assay_interference") == "hard_reject":
+        rel_sets = ASSAY_RELEVANT_RULESETS.get(
+            policy.assay.lower(), ASSAY_RELEVANT_RULESETS["unknown"]
+        )
+        if "PAINS" in rel_sets and eff.get("pains_hit"):
+            pains_atoms = [
+                h.get("atom_indices")
+                for h in (eff.get("pains_hits") or [])
+                if h.get("atom_indices")
+            ]
+            _fail(
+                "stage2_alerts",
+                "alert:PAINS",
+                f"PAINS alert hit (assay={policy.assay})",
+                pains_atoms,
+            )
+        elif int(eff.get("assay_relevant_hit_count", 0)) > 0:
+            rel_hits = eff.get("assay_relevant_hits") or []
+            rel_atoms = [
+                h.get("atom_indices") for h in rel_hits if h.get("atom_indices")
+            ]
+            names = sorted({h.get("ruleset", "") for h in rel_hits})
+            names_text = ", ".join(names)
+            _fail(
+                "stage2_alerts",
+                "alert:AssayInterference",
+                f"Assay interference ({policy.assay}): {names_text}",
+                rel_atoms,
+            )
+
+    if fmodes.get("direct_electrophile") == "hard_reject":
+        if (not eff.get("nibr_pass", True)) or int(
+            eff.get("nibr_severity", 0)
+        ) >= policy.nibr_max_severity:
+            _fail(
+                "stage2_alerts",
+                "alert:NIBR",
+                f"NIBR severity={eff.get('nibr_severity')}",
+            )
+        if not eff.get("lilly_pass", True):
+            _fail(
+                "stage2_alerts",
+                "alert:Lilly",
+                f"Lilly demerit={eff.get('lilly_demerit')} ({eff.get('lilly_backend')})",
+                eff.get("lilly_atom_indices"),
+            )
+
+    if fmodes.get("bioactivation_genotox") == "hard_reject":
+        if eff.get("strict_genotox_hit"):
+            g_atoms = [
+                h.get("atom_indices")
+                for h in (eff.get("strict_genotox_hits") or [])
+                if h.get("atom_indices")
+            ]
+            names = sorted(
+                {
+                    h.get("description", "")
+                    for h in (eff.get("strict_genotox_hits") or [])
+                }
+            )
+            _fail(
+                "stage2_alerts",
+                "alert:Genotox",
+                f"High-specificity Ames/genotox hazard ({', '.join(names[:3])})",
+                g_atoms,
+            )
+
+    undef = int(eff.get("undefined_stereocenters", 0))
+    if undef > policy.max_undefined_stereo:
+        _fail(
+            "stage2_alerts",
+            "alert:UndefinedStereo",
+            f"undefined_stereocenters={undef} > {policy.max_undefined_stereo}",
+        )
+
+    return (
+        first_stage is None,
+        first_stage,
+        first_code,
+        first_reason,
+        failed_rules,
+        rule_atoms,
+    )
 
 
 def inspect_molecules(
     targets: list[str],
     *,
-    preset_name: str = "hit-triage",
+    preset_name: str = "auto",
+    policy_path: str | Path | None = None,
+    modality: str | None = None,
+    route: str | None = None,
+    stage: str | None = None,
+    assay: str | None = None,
     allow_warheads: list[str] | None = None,
+    exempt_smarts: list[str] | None = None,
     lilly_backend: str = "auto",
     settings: FunnelKitSettings | None = None,
     stock_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Zero-folder instant inspection for one or more SMILES strings or molecule files."""
+    """Instantly inspect SMILES strings or molecule files without creating output folders."""
     cfg = settings or load_settings()
-    preset = get_preset(preset_name)
     eff_lilly = resolve_lilly_backend(lilly_backend)
-    stock_index = StockCatalogIndex(
-        stock_dir=cfg.resolve_stock_dir(stock_dir),
-        buyables_sqlite=cfg.resolve_buyables_sqlite(),
-    ).load()
 
     items: list[dict[str, Any]] = []
     for idx, target in enumerate(targets):
@@ -318,49 +586,48 @@ def inspect_molecules(
             items.append(
                 {
                     "input_row_idx": idx,
-                    "mol_idx": f"inspect_{idx + 1}",
+                    "mol_idx": f"mol_{idx + 1}",
                     "model_name": "inspect",
                     "smiles_raw": target,
                     "p_activity": None,
                 }
             )
 
-    warheads = list(allow_warheads or [])
-    if preset.enable_warhead_masking and not warheads:
-        warheads = [
-            "acrylamide",
-            "chloroacetamide",
-            "vinyl_sulfone",
-            "nitrile",
-            "sulfonyl_fluoride",
-            "epoxide",
-        ]
+    policy = resolve_policy(
+        preset_name=preset_name,
+        policy_path=policy_path,
+        modality=modality,
+        route=route,
+        stage=stage,
+        assay=assay,
+        allow_warheads=allow_warheads,
+        exempt_smarts=exempt_smarts,
+        probe_smiles=[x["smiles_raw"] for x in items],
+    )
 
-    parsed_entries: list[
-        tuple[
-            dict[str, Any],
-            Chem.Mol | None,
-            str | None,
-            str | None,
-            tuple[str | None, str | None, str | None, str | None],
-        ]
-    ] = []
+    stock_index = StockCatalogIndex(
+        stock_dir=cfg.resolve_stock_dir(stock_dir),
+        buyables_sqlite=cfg.resolve_buyables_sqlite(),
+    ).load()
+
+    parsed_entries = []
     for item in items:
         mol, std_smi, err = standardize_molecule(
             item["smiles_raw"],
-            allow_metals=preset.allow_metals,
-            keep_largest_fragment=preset.require_single_fragment,
+            allow_metals=policy.allow_metals,
+            keep_largest_fragment=policy.require_single_fragment,
         )
         iks = compute_inchikeys(mol)
         parsed_entries.append((item, mol, std_smi, err, iks))
 
     stock_hits = stock_index.lookup_batch(
-        [(e[4][0], e[4][1], e[4][3]) for e in parsed_entries]
+        [(x[4][0], x[4][1], x[4][3]) for x in parsed_entries]
     )
+    price_hits = stock_index.lookup_prices([x[2] for x in parsed_entries])
 
     results: list[dict[str, Any]] = []
-    for (item, mol, std_smi, err, (ik, ik14, murcko_smi, _murcko_ik14)), st in zip(
-        parsed_entries, stock_hits
+    for (item, mol, std_smi, err, (ik, ik14, murcko_smi, murcko_ik14)), st, pr in zip(
+        parsed_entries, stock_hits, price_hits
     ):
         mod = detect_modality(mol)
         scores = compute_physichem_and_medchem_scores(
@@ -368,8 +635,10 @@ def inspect_molecules(
         )
         alerts = evaluate_dual_track_alerts(
             mol,
-            allow_warheads=warheads,
-            lilly_cutoff=preset.lilly_demerit_cutoff,
+            allow_warheads=list(policy.allow_warheads),
+            exempt_smarts=list(policy.exempt_smarts),
+            assay=policy.assay,
+            lilly_cutoff=policy.lilly_demerit_cutoff,
             lilly_backend=eff_lilly,
             include_atom_indices=True,
         )
@@ -379,155 +648,83 @@ def inspect_molecules(
             in_stock_exact=st["in_stock_exact"],
             in_stock_core=st["in_stock_core"],
         )
+        st_full = {
+            **st,
+            **pr,
+            "procurement_status": classify_procurement_status(
+                modality=mod.primary_modality,
+                in_stock_exact=st["in_stock_exact"],
+                in_stock_core=st["in_stock_core"],
+            ),
+        }
+        survived, stage_f, code_f, reason_f, failed_rules, rule_atoms = (
+            _evaluate_record_gates(
+                mol=mol,
+                parse_error=err,
+                raw_smiles=item["smiles_raw"],
+                policy=policy,
+                mod_dict=mod.to_dict(),
+                scores=scores,
+                alerts=alerts,
+                effective_bounds=policy.descriptor_bounds,
+            )
+        )
+        cs_flags = _collect_counterscreen_flags(
+            policy=policy, scores=scores, alerts=alerts, cro=cro
+        )
         results.append(
             {
                 "mol_idx": item["mol_idx"],
                 "smiles_raw": item["smiles_raw"],
                 "smiles_std": std_smi,
-                "parse_ok": mol is not None,
                 "parse_error": err,
+                "survived": survived,
+                "first_rejection_stage": stage_f,
+                "first_rejection_code": code_f,
+                "first_rejection_reason": reason_f,
+                "failed_rules": failed_rules,
+                "failed_rule_atom_indices": rule_atoms,
                 "inchikey": ik,
                 "inchikey_14": ik14,
                 "murcko_smiles": murcko_smi,
+                "murcko_inchikey_14": murcko_ik14,
                 "modality": mod.to_dict(),
                 "physichem": scores,
                 "alerts": alerts,
                 "modern_medchem": modern,
-                "stock": st,
+                "stock": st_full,
                 "cro": cro,
+                "counterscreen_flags": cs_flags,
+                "counterscreen_guidance": [
+                    ASSAY_RISK_GUIDANCE[f] for f in cs_flags if f in ASSAY_RISK_GUIDANCE
+                ],
             }
         )
 
     return {
         "funnelkit_version": __version__,
-        "preset": preset.name,
+        "preset": policy.name,
+        "policy": policy.to_dict(),
         "lilly_backend": eff_lilly,
-        "stock_sources_loaded": stock_index.sources,
+        "stock_sources": stock_index.sources,
         "count": len(results),
         "molecules": results,
     }
-
-
-def _evaluate_record_gates(
-    *,
-    mol: Chem.Mol | None,
-    parse_error: str | None,
-    raw_smiles: str,
-    preset: FunnelPreset,
-    mod_dict: dict[str, Any],
-    scores: dict[str, Any],
-    alerts: dict[str, Any],
-    effective_bounds: dict[str, tuple[float | None, float | None]],
-) -> tuple[bool, str | None, str | None, str | None, list[str]]:
-    """Evaluate all hard gates and return (survived, first_stage, first_code, first_reason, all_failed_rules)."""
-    failed_rules: list[str] = []
-    first_stage: str | None = None
-    first_code: str | None = None
-    first_reason: str | None = None
-
-    def _fail(stage: str, code: str, reason: str) -> None:
-        nonlocal first_stage, first_code, first_reason
-        failed_rules.append(code)
-        if first_stage is None:
-            first_stage, first_code, first_reason = stage, code, reason
-
-    if mol is None:
-        _fail(
-            "stage0_parse",
-            parse_error or "invalid_smiles",
-            f"Failed to parse/standardize SMILES: {raw_smiles!r}",
-        )
-        return False, first_stage, first_code, first_reason, failed_rules
-
-    if _has_radicals(mol):
-        _fail(
-            "stage0_invariants",
-            "radical_detected",
-            "Molecule contains radical electrons",
-        )
-    bad_elems = _disallowed_elements(mol, preset.allowed_atoms)
-    if bad_elems:
-        _fail(
-            "stage0_invariants",
-            f"disallowed_elements:{','.join(bad_elems)}",
-            f"Disallowed elements: {bad_elems}",
-        )
-    if preset.require_single_fragment and len(Chem.GetMolFrags(mol)) > 1:
-        _fail(
-            "stage0_invariants",
-            "multi_fragment",
-            "Molecule contains multiple disconnected fragments",
-        )
-    if preset.check_metal_charge_conservation and not mod_dict.get(
-        "metal_charge_ok", True
-    ):
-        issues = "; ".join(mod_dict.get("metal_charge_issues") or [])
-        _fail(
-            "stage0_modality",
-            "metal_charge_conservation_failed",
-            issues or "Metal complex formal charge error",
-        )
-
-    for key, (low, high) in effective_bounds.items():
-        val = scores.get(key)
-        if val is None:
-            continue
-        if low is not None and val < low:
-            _fail("stage1_descriptors", f"desc_low:{key}", f"{key}={val} < min {low}")
-        if high is not None and val > high:
-            _fail("stage1_descriptors", f"desc_high:{key}", f"{key}={val} > max {high}")
-
-    eff = alerts.get("effective") or {}
-    if preset.enforce_pains and eff.get("pains_hit"):
-        _fail("stage2_alerts", "alert:PAINS", "Matched PAINS structural alert")
-    if preset.enforce_nibr and (
-        not eff.get("nibr_pass", True)
-        or int(eff.get("nibr_severity", 0)) >= preset.nibr_max_severity
-    ):
-        _fail(
-            "stage2_alerts",
-            "alert:NIBR",
-            f"NIBR severity={eff.get('nibr_severity')} pass={eff.get('nibr_pass')}",
-        )
-    if preset.enforce_lilly and not eff.get("lilly_pass", True):
-        _fail(
-            "stage2_alerts",
-            "alert:Lilly",
-            f"Lilly demerit={eff.get('lilly_demerit')} ({eff.get('lilly_backend')})",
-        )
-    if (
-        preset.enforce_molgraph
-        and int(eff.get("molgraph_severity", 0)) >= preset.molgraph_max_severity
-    ):
-        _fail(
-            "stage2_alerts",
-            "alert:MolGraph",
-            f"MolGraph severity={eff.get('molgraph_severity')} >= {preset.molgraph_max_severity}",
-        )
-    if preset.enforce_protecting_groups and eff.get("protecting_group_hit"):
-        _fail(
-            "stage2_alerts",
-            "alert:ProtectingGroup",
-            "Residual protecting group detected",
-        )
-    undef = int(eff.get("undefined_stereocenters", 0))
-    if undef > preset.max_undefined_stereo:
-        _fail(
-            "stage2_alerts",
-            "alert:UndefinedStereo",
-            f"Undefined stereocenters={undef} > max {preset.max_undefined_stereo}",
-        )
-
-    return first_stage is None, first_stage, first_code, first_reason, failed_rules
 
 
 def run_funnel(
     mols_path: str | Path,
     out_dir: str | Path,
     *,
-    preset_name: str = "hit-triage",
+    preset_name: str = "auto",
+    policy_path: str | Path | None = None,
     modality_override: str | None = None,
+    route: str | None = None,
+    stage: str | None = None,
+    assay: str | None = None,
+    commercial_only: bool | None = None,
     allow_warheads: list[str] | None = None,
+    exempt_smarts: list[str] | None = None,
     reference_actives_path: str | Path | None = None,
     patent_table_path: str | Path | None = None,
     crosschecks: list[str] | None = None,
@@ -540,10 +737,9 @@ def run_funnel(
     overwrite: bool = False,
     resume: bool = False,
 ) -> tuple[int, dict[str, Any]]:
-    """Execute the deterministic FunnelKit pipeline and return (exit_code, manifest)."""
+    """Execute the deterministic 5-axis FunnelKit pipeline and return (exit_code, manifest)."""
     started_at = datetime.now(timezone.utc)
     settings = load_settings(site_config)
-    preset = get_preset(preset_name)
     eff_lilly = resolve_lilly_backend(lilly_backend)
 
     out_path = Path(out_dir).expanduser().resolve()
@@ -565,7 +761,20 @@ def run_funnel(
     if sample_size is not None and sample_size > 0 and len(records) > sample_size:
         records = records[:sample_size]
 
-    effective_bounds = dict(preset.descriptor_bounds)
+    policy = resolve_policy(
+        preset_name=preset_name,
+        policy_path=policy_path,
+        modality=modality_override,
+        route=route,
+        stage=stage,
+        assay=assay,
+        commercial_only=commercial_only,
+        allow_warheads=allow_warheads,
+        exempt_smarts=exempt_smarts,
+        probe_smiles=[r["smiles_raw"] for r in records[:200]],
+    )
+
+    effective_bounds = dict(policy.descriptor_bounds)
     ref_smiles_pairs: list[tuple[str, str]] = []
     if reference_actives_path:
         ref_recs = load_input_records(reference_actives_path)
@@ -573,8 +782,8 @@ def run_funnel(
         for r in ref_recs:
             rmol, rstd, _ = standardize_molecule(
                 r["smiles_raw"],
-                allow_metals=preset.allow_metals,
-                keep_largest_fragment=preset.require_single_fragment,
+                allow_metals=policy.allow_metals,
+                keep_largest_fragment=policy.require_single_fragment,
             )
             if rmol is not None and rstd:
                 ref_smiles_pairs.append((r["mol_idx"], rstd))
@@ -597,43 +806,24 @@ def run_funnel(
             if r["smiles_raw"]:
                 ref_smiles_pairs.append((f"patent:{r['mol_idx']}", r["smiles_raw"]))
 
-    warheads = list(allow_warheads or [])
-    if preset.enable_warhead_masking and not warheads:
-        warheads = [
-            "acrylamide",
-            "chloroacetamide",
-            "vinyl_sulfone",
-            "nitrile",
-            "sulfonyl_fluoride",
-            "epoxide",
-        ]
-
     stock_index = StockCatalogIndex(
         stock_dir=settings.resolve_stock_dir(stock_dir),
         buyables_sqlite=settings.resolve_buyables_sqlite(),
     ).load()
 
-    parsed: list[
-        tuple[
-            dict[str, Any],
-            Chem.Mol | None,
-            str | None,
-            str | None,
-            tuple[str | None, str | None, str | None, str | None],
-        ]
-    ] = []
+    parsed = []
     for rec in records:
         mol, std_smi, err = standardize_molecule(
             rec["smiles_raw"],
-            allow_metals=preset.allow_metals,
-            keep_largest_fragment=preset.require_single_fragment,
+            allow_metals=policy.allow_metals,
+            keep_largest_fragment=policy.require_single_fragment,
         )
         iks = compute_inchikeys(mol)
         parsed.append((rec, mol, std_smi, err, iks))
 
     stock_hits = (
-        stock_index.lookup_batch([(p[4][0], p[4][1], p[4][3]) for p in parsed])
-        if preset.compute_stock_triage
+        stock_index.lookup_batch([(x[4][0], x[4][1], x[4][3]) for x in parsed])
+        if policy.compute_stock_triage
         else [
             {
                 "in_stock_exact": False,
@@ -645,60 +835,74 @@ def run_funnel(
             for _ in parsed
         ]
     )
+    price_hits = (
+        stock_index.lookup_prices([x[2] for x in parsed])
+        if policy.compute_stock_triage
+        else [
+            {
+                "min_price_usd_per_g": None,
+                "best_supplier": None,
+                "offer_count": 0,
+                "price_sources": [],
+                "price_coverage_note": None,
+            }
+            for _ in parsed
+        ]
+    )
 
-    registry_rows: list[dict[str, Any]] = []
-    modern_records_for_summary: list[dict[str, Any]] = []
-    seen_std_smiles_by_model: dict[str, set[str]] = {}
+    seen_by_model: dict[str, set[str]] = {}
+    rows: list[dict[str, Any]] = []
+    stage_drop_counts: Counter[str] = Counter()
+    code_drop_counts: Counter[str] = Counter()
+    unique_kills_by_rule: Counter[str] = Counter()
+    counterscreen_counter: Counter[str] = Counter()
     duplicate_count = 0
+    modern_records_for_summary: list[dict[str, Any]] = []
 
-    for (rec, mol, std_smi, err, (ik, ik14, murcko_smi, _murcko_ik14)), st in zip(
-        parsed, stock_hits
+    for (rec, mol, std_smi, err, (ik, ik14, murcko_smi, murcko_ik14)), st, pr in zip(
+        parsed, stock_hits, price_hits
     ):
         model_name = rec["model_name"]
+        seen = seen_by_model.setdefault(model_name, set())
         is_duplicate = False
-        if std_smi:
-            model_seen = seen_std_smiles_by_model.setdefault(model_name, set())
-            if std_smi in model_seen:
+        if std_smi is not None:
+            if std_smi in seen:
                 is_duplicate = True
                 duplicate_count += 1
             else:
-                model_seen.add(std_smi)
+                seen.add(std_smi)
 
         mod = detect_modality(mol)
         mod_dict = mod.to_dict()
-        eff_modality = modality_override or mod.primary_modality
         scores = compute_physichem_and_medchem_scores(
             mol, p_activity=rec.get("p_activity")
         )
         alerts = evaluate_dual_track_alerts(
             mol,
-            allow_warheads=warheads,
-            lilly_cutoff=preset.lilly_demerit_cutoff,
+            allow_warheads=list(policy.allow_warheads),
+            exempt_smarts=list(policy.exempt_smarts),
+            assay=policy.assay,
+            lilly_cutoff=policy.lilly_demerit_cutoff,
             lilly_backend=eff_lilly,
             include_atom_indices=False,
         )
         modern = (
             evaluate_modern_motifs(mol)
-            if preset.compute_modern_medchem
+            if policy.compute_modern_medchem
             else {
                 "design_motifs": [],
                 "design_families": [],
-                "context_motifs": [],
-                "exclude_motifs": [],
-                "modern_motif_count": 0,
-                "topology_key": "ACYCLIC",
+                "design_motif_count": 0,
+                "topology_key": None,
             }
         )
-        if mol is not None:
-            modern_records_for_summary.append(modern)
-
         cro = (
             evaluate_cro_red_flags(
                 mol,
                 in_stock_exact=st["in_stock_exact"],
                 in_stock_core=st["in_stock_core"],
             )
-            if preset.compute_cro_flags
+            if policy.compute_cro_flags
             else {
                 "cro_red_flags": [],
                 "cro_red_flag_count": 0,
@@ -710,27 +914,54 @@ def run_funnel(
             }
         )
 
-        survived, rej_stage, rej_code, rej_reason, failed_rules = (
+        survived, stage_f, code_f, reason_f, failed_rules, _rule_atoms = (
             _evaluate_record_gates(
                 mol=mol,
                 parse_error=err,
                 raw_smiles=rec["smiles_raw"],
-                preset=preset,
+                policy=policy,
                 mod_dict=mod_dict,
                 scores=scores,
                 alerts=alerts,
                 effective_bounds=effective_bounds,
             )
         )
-        if survived and is_duplicate:
+        if is_duplicate:
             survived = False
-            rej_stage = "stage0_dedup"
-            rej_code = "duplicate_in_model"
-            rej_reason = "Duplicate standardized SMILES within model"
-            failed_rules.append("duplicate_in_model")
+            if stage_f is None:
+                stage_f, code_f, reason_f = (
+                    "stage0_dedup",
+                    "duplicate_within_model",
+                    "Duplicate canonical stereoisomeric SMILES within model",
+                )
+            failed_rules.append("duplicate_within_model")
+
+        if not survived:
+            stage_drop_counts[stage_f or "unknown"] += 1
+            code_drop_counts[code_f or "unknown"] += 1
+            if len(failed_rules) == 1:
+                unique_kills_by_rule[failed_rules[0]] += 1
+
+        cs_flags = _collect_counterscreen_flags(
+            policy=policy, scores=scores, alerts=alerts, cro=cro
+        )
+        if survived:
+            for f in cs_flags:
+                counterscreen_counter[f] += 1
+            if policy.compute_modern_medchem:
+                modern_records_for_summary.append(modern)
 
         raw_al = alerts.get("raw") or {}
         eff_al = alerts.get("effective") or {}
+        fam_counts = eff_al.get("family_counts") or {}
+        ring_info = eff_al.get("ring_systems") or {}
+        eff_modality = modality_override or mod.primary_modality
+        proc_status = classify_procurement_status(
+            modality=eff_modality,
+            in_stock_exact=st["in_stock_exact"],
+            in_stock_core=st["in_stock_core"],
+        )
+
         row: dict[str, Any] = {
             "input_row_idx": rec["input_row_idx"],
             "mol_idx": rec["mol_idx"],
@@ -739,138 +970,200 @@ def run_funnel(
             "smiles_std": std_smi,
             "parse_ok": mol is not None,
             "is_duplicate": is_duplicate,
-            "inchikey": ik,
+            "survived": survived,
+            "first_rejection_stage": stage_f,
+            "first_rejection_code": code_f,
+            "first_rejection_reason": reason_f,
+            "failed_rules": ";".join(failed_rules),
+            "inchikey_27": ik,
             "inchikey_14": ik14,
             "murcko_smiles": murcko_smi,
+            "murcko_inchikey_14": murcko_ik14,
             "modality": eff_modality,
             "modality_flags": ";".join(mod.flags),
+            "warheads_detected": ";".join(mod.warheads),
+            "warhead_masked": alerts["warhead_masked"],
+            "warhead_matched": alerts["warhead_matched"],
+            "warhead_reactivity_class": alerts["warhead_reactivity_class"],
+            "exempt_pharmacophores": ";".join(alerts["exempt_pharmacophores_matched"]),
+            "chelators_detected": ";".join(mod.chelators),
+            "metals_detected": ";".join(mod.metals),
+            "peptide_chain_length": mod.peptide_chain_length,
+            "max_ring_size": mod.max_ring_size,
             "formal_charge": mod.formal_charge,
             "metal_charge_ok": mod.metal_charge_ok,
-            "survived": survived,
-            "rejected_stage": rej_stage,
-            "rejection_code": rej_code,
-            "rejection_reason": rej_reason,
-            "all_failed_rules": ";".join(failed_rules),
-            **scores,
-            "alerts_raw_count": raw_al.get("total_common_alert_hits", 0),
-            "alerts_masked_count": eff_al.get("total_common_alert_hits", 0),
+            "metal_charge_issues": ";".join(mod.metal_charge_issues),
+            "mw": scores["mw"],
+            "clogp": scores["clogp"],
+            "est_logd74": scores["est_logd74"],
+            "tpsa": scores["tpsa"],
+            "hbd": scores["hbd"],
+            "hba": scores["hba"],
+            "rotb": scores["rotb"],
+            "fsp3": scores["fsp3"],
+            "n_heavy_atoms": scores["n_heavy_atoms"],
+            "n_rings": scores["n_rings"],
+            "n_arom_rings": scores["n_arom_rings"],
+            "qed": scores["qed"],
+            "sa_score": scores["sa_score"],
+            "ionization_class": scores["ionization_class"],
+            "est_basic_pka": scores["est_basic_pka"],
+            "est_acidic_pka": scores["est_acidic_pka"],
+            "has_carboxylic_acid": scores["has_carboxylic_acid"],
+            "cns_mpo": scores["cns_mpo"],
+            "pfi": scores["pfi"],
+            "pfi_risk_tier": scores["pfi_risk_tier"],
+            "cad_phospholipidosis_risk": scores["cad_phospholipidosis_risk"],
+            "cad_risk_tier": scores["cad_risk_tier"],
+            "herg_risk_proxy": scores["herg_risk_proxy"],
+            "aggregation_risk": scores["aggregation_risk"],
+            "aggregation_risk_reasons": ";".join(
+                scores.get("aggregation_risk_reasons") or []
+            ),
+            "phototoxicity_risk": scores["phototoxicity_risk"],
+            "imhb_count": scores["imhb_count"],
+            "chameleon_potential": scores["chameleon_potential"],
+            "pfizer_3_75_pass": scores["pfizer_3_75_pass"],
+            "gsk_4_400_pass": scores["gsk_4_400_pass"],
+            "abbvie_mps": scores["abbvie_mps"],
+            "le": scores["le"],
+            "lle": scores["lle"],
+            "raw_common_alert_hits": raw_al.get("total_common_alert_hits", 0),
+            "eff_common_alert_hits": eff_al.get("total_common_alert_hits", 0),
+            "fam_chemical_instability_hits": fam_counts.get("chemical_instability", 0),
+            "fam_assay_interference_hits": fam_counts.get("assay_interference", 0),
+            "fam_direct_electrophile_hits": fam_counts.get("direct_electrophile", 0),
+            "fam_bioactivation_genotox_hits": fam_counts.get(
+                "bioactivation_genotox", 0
+            ),
             "pains_hit": eff_al.get("pains_hit", False),
+            "protecting_group_hit": eff_al.get("protecting_group_hit", False),
+            "reactive_metabolite_hit": eff_al.get("reactive_metabolite_hit", False),
+            "genotox_hit": eff_al.get("genotox_hit", False),
+            "ring_system_min_freq": ring_info.get("ring_system_min_freq"),
+            "ring_system_unseen_non_macrocycle_count": ring_info.get(
+                "ring_system_unseen_non_macrocycle_count", 0
+            ),
+            "bredt_violation": ring_info.get("bredt_violation", False),
             "nibr_severity": eff_al.get("nibr_severity", 0),
-            "molgraph_severity": eff_al.get("molgraph_severity", 0),
             "lilly_demerit": eff_al.get("lilly_demerit"),
-            "lilly_backend": eff_al.get("lilly_backend", eff_lilly),
-            "warhead_masked": alerts.get("warhead_masked", False),
-            "warhead_matched": alerts.get("warhead_matched"),
-            "assay_risk_flags": ";".join(alerts.get("assay_risk_flags") or []),
-            "modern_motif_count": modern.get("modern_motif_count", 0),
-            "modern_families": ";".join(modern.get("design_families") or []),
-            "modern_motifs": ";".join(modern.get("design_motifs") or []),
-            "topology_key": modern.get("topology_key"),
+            "lilly_pass": eff_al.get("lilly_pass", False),
+            "molgraph_severity": eff_al.get("molgraph_severity", 0),
+            "undefined_stereocenters": eff_al.get("undefined_stereocenters", 0),
+            "assay_risk_flags": ";".join(alerts["assay_risk_flags"]),
+            "counterscreen_flags": ";".join(cs_flags),
+            "modern_motifs": ";".join(modern["design_motifs"]),
+            "modern_families": ";".join(modern["design_families"]),
+            "modern_motif_count": len(modern.get("design_motifs") or []),
+            "topology_key": modern["topology_key"],
             "in_stock_exact": st["in_stock_exact"],
             "in_stock_connectivity": st["in_stock_connectivity"],
             "in_stock_core": st["in_stock_core"],
             "stock_sources": ";".join(st["stock_sources"]),
             "core_stock_sources": ";".join(st["core_stock_sources"]),
+            "min_price_usd_per_g": pr["min_price_usd_per_g"],
+            "best_supplier": pr["best_supplier"],
+            "offer_count": pr["offer_count"],
+            "price_coverage_note": pr["price_coverage_note"],
+            "procurement_status": proc_status,
             "cro_red_flags": ";".join(cro["cro_red_flags"]),
             "cro_red_flag_count": cro["cro_red_flag_count"],
             "dsc_n_ratio": cro["dsc_n_ratio"],
             "chiral_centers_total": cro["chiral_centers_total"],
-            "chiral_centers_undefined": cro["chiral_centers_undefined"],
+            "stereoisomer_count": cro["stereoisomer_count"],
             "stock_mitigates_complexity": cro["stock_mitigates_complexity"],
         }
         row["composite_score"] = (
-            _compute_composite_score(row, preset) if mol is not None else 0.0
+            _compute_composite_score(row, policy) if survived else 0.0
         )
-        registry_rows.append(row)
+        rows.append(row)
 
-    registry_df = pd.DataFrame(registry_rows)
-    if not registry_df.empty:
-        registry_df = assign_clusters_and_novelty(
-            registry_df,
-            tanimoto_radius=tanimoto_radius,
-            reference_smiles=ref_smiles_pairs or None,
-        )
+    df = pd.DataFrame(rows)
+    df = assign_clusters_and_novelty(
+        df,
+        tanimoto_radius=tanimoto_radius,
+        reference_smiles=ref_smiles_pairs or None,
+    )
 
     crosscheck_reports: list[dict[str, Any]] = []
-    degraded_oracles: list[dict[str, Any]] = []
-    for oracle in [c.strip().lower() for c in (crosschecks or []) if c.strip()]:
-        if oracle == "admetforge":
-            registry_df, rep = run_admetforge_crosscheck(registry_df, settings)
+    degraded_oracles: list[str] = []
+    for check in crosschecks or []:
+        key = check.strip().lower()
+        if not key:
+            continue
+        if key == "admetforge":
+            df, rep = run_admetforge_crosscheck(
+                df,
+                settings,
+                route=policy.route,
+                modality=policy.modality,
+                commercial_only=policy.commercial_only,
+            )
             crosscheck_reports.append(rep)
             if rep.get("status") == "degraded":
-                degraded_oracles.append(rep)
-        elif oracle == "retrokit":
-            registry_df, rep = run_retrokit_crosscheck(registry_df, settings)
+                degraded_oracles.append("admetforge")
+        elif key == "retrokit":
+            df, rep = run_retrokit_crosscheck(df, settings)
             crosscheck_reports.append(rep)
             if rep.get("status") == "degraded":
-                degraded_oracles.append(rep)
-        elif oracle in {"posebusters", "cofoldkit"}:
-            ik_map = {
-                str(r["mol_idx"]): str(r["inchikey"])
-                for _, r in registry_df.iterrows()
-                if pd.notna(r.get("inchikey"))
+                degraded_oracles.append("retrokit")
+        elif key == "posebusters":
+            ref_ik_map = {
+                str(r["mol_idx"]): str(r["inchikey_27"])
+                for _, r in df.iterrows()
+                if pd.notna(r.get("inchikey_27"))
             }
-            sdf = Path(pose_sdf_path).expanduser().resolve() if pose_sdf_path else None
-            rep = run_posebusters_crosscheck(sdf, reference_inchikey_map=ik_map)
+            rep = run_posebusters_crosscheck(
+                Path(pose_sdf_path).expanduser().resolve() if pose_sdf_path else None,
+                reference_inchikey_map=ref_ik_map,
+            )
             crosscheck_reports.append(rep)
             if rep.get("status") == "degraded":
-                degraded_oracles.append(rep)
+                degraded_oracles.append("posebusters")
         else:
-            rep = {
-                "oracle": oracle,
-                "status": "degraded",
-                "reason": f"Unknown crosscheck oracle {oracle!r}",
-            }
-            crosscheck_reports.append(rep)
-            degraded_oracles.append(rep)
+            crosscheck_reports.append(
+                {
+                    "oracle": key,
+                    "status": "degraded",
+                    "reason": f"Unknown crosscheck oracle: {key}",
+                }
+            )
+            degraded_oracles.append(key)
 
-    registry_df.to_csv(registry_csv, index=False)
-    parquet_path: Path | None = out_path / "molecules.parquet"
-    try:
-        registry_df.to_parquet(parquet_path, index=False)
-    except Exception:
-        parquet_path = None
+    survived_df = df[df["survived"].astype(bool)].sort_values(
+        "composite_score", ascending=False
+    )
+    rejected_df = df[~df["survived"].astype(bool)]
 
-    survived_df = (
-        registry_df[registry_df["survived"].astype(bool)].sort_values(
-            "composite_score", ascending=False
-        )
-        if not registry_df.empty
-        else registry_df
-    )
-    rejected_df = (
-        registry_df[~registry_df["survived"].astype(bool)]
-        if not registry_df.empty
-        else registry_df
-    )
+    df.to_csv(registry_csv, index=False)
     survived_csv = out_path / "survived.csv"
     rejected_csv = out_path / "rejected.csv"
     survived_df.to_csv(survived_csv, index=False)
     rejected_df.to_csv(rejected_csv, index=False)
+    policy_toml_path = out_path / "policy.toml"
+    policy_toml_path.write_text(policy.to_toml(), encoding="utf-8")
 
-    n_processed = len(registry_df)
-    n_parse_ok = int(registry_df["parse_ok"].sum()) if n_processed else 0
-    n_unique_valid = n_parse_ok - duplicate_count
+    parquet_path: Path | None = None
+    try:
+        pq = out_path / "molecules.parquet"
+        df.to_parquet(pq, index=False)
+        parquet_path = pq
+    except Exception:
+        parquet_path = None
+
+    n_processed = len(df)
+    n_parse_ok = int(df["parse_ok"].sum()) if n_processed else 0
+    n_unique_valid = max(0, n_parse_ok - duplicate_count)
     n_survived = len(survived_df)
-    stage_drop_counts = (
-        Counter(rejected_df["rejected_stage"].dropna().astype(str))
-        if len(rejected_df)
-        else Counter()
-    )
-    code_drop_counts = (
-        Counter(rejected_df["rejection_code"].dropna().astype(str))
-        if len(rejected_df)
-        else Counter()
-    )
 
     per_model: dict[str, dict[str, Any]] = {}
-    if not registry_df.empty:
-        for m_name, grp in registry_df.groupby("model_name", sort=True):
+    if n_processed:
+        for m_name, grp in df.groupby("model_name"):
             m_in = len(grp)
             m_valid = int(grp["parse_ok"].sum())
             m_surv = int(grp["survived"].sum())
             per_model[str(m_name)] = {
-                "input": m_in,
+                "input_rows": m_in,
                 "parse_valid": m_valid,
                 "survived": m_surv,
                 "survival_rate": round(m_surv / max(1, m_in), 4),
@@ -880,9 +1173,17 @@ def run_funnel(
         summarize_modern_coverage(
             modern_records_for_summary, total_attempts=max(1, n_processed)
         )
-        if preset.compute_modern_medchem
+        if policy.compute_modern_medchem
         else None
     )
+    counterscreen_checklist = [
+        {
+            "flag": k,
+            "surviving_count": v,
+            "recommended_assay": ASSAY_RISK_GUIDANCE.get(k, "Review manually."),
+        }
+        for k, v in counterscreen_counter.most_common()
+    ]
 
     exit_code = EXIT_PARTIAL if degraded_oracles else EXIT_OK
     finished_at = datetime.now(timezone.utc)
@@ -899,9 +1200,11 @@ def run_funnel(
             "machine": platform.machine(),
             "python": sys.version.split()[0],
         },
-        "preset": preset.name,
+        "preset": policy.name,
+        "policy": policy.to_dict(),
         "modality_override": modality_override,
-        "allow_warheads": warheads,
+        "allow_warheads": list(policy.allow_warheads),
+        "exempt_smarts": list(policy.exempt_smarts),
         "lilly_backend": eff_lilly,
         "stock_sources": stock_index.sources,
         "site_config_sources": settings.sources,
@@ -922,6 +1225,10 @@ def run_funnel(
         "top_rejection_codes": [
             {"code": k, "count": v} for k, v in code_drop_counts.most_common(15)
         ],
+        "unique_kills_by_rule": [
+            {"rule": k, "count": v} for k, v in unique_kills_by_rule.most_common(15)
+        ],
+        "counterscreen_checklist": counterscreen_checklist,
         "per_model": per_model,
         "modern_medchem_summary": modern_summary,
         "crosschecks": crosscheck_reports,
@@ -929,6 +1236,7 @@ def run_funnel(
         "artifacts": {
             "out_dir": str(out_path),
             "manifest_json": str(manifest_path),
+            "policy_toml": str(policy_toml_path),
             "registry_csv": str(registry_csv),
             "registry_parquet": str(parquet_path) if parquet_path else None,
             "survived_csv": str(survived_csv),
@@ -939,65 +1247,101 @@ def run_funnel(
     return exit_code, manifest
 
 
+def _load_approved_drugs_reference(
+    modality: str | None = None, route: str | None = None
+) -> list[dict[str, Any]]:
+    if not _APPROVED_DRUGS_PATH.is_file():
+        return []
+    payload = json.loads(_APPROVED_DRUGS_PATH.read_text(encoding="utf-8"))
+    drugs = payload.get("drugs", [])
+    filtered = [
+        d
+        for d in drugs
+        if (not modality or d.get("modality") == modality)
+        and (not route or route == "oral" or d.get("route") == route)
+    ]
+    return filtered if len(filtered) >= 4 else drugs
+
+
 def calibrate_preset(
     actives_path: str | Path,
     *,
     decoys_path: str | Path | None = None,
-    preset_name: str = "hit-triage",
+    preset_name: str = "auto",
+    policy_path: str | Path | None = None,
+    modality: str | None = None,
+    route: str | None = None,
+    stage: str | None = None,
+    assay: str | None = None,
     allow_warheads: list[str] | None = None,
+    exempt_smarts: list[str] | None = None,
     lilly_backend: str = "auto",
     out_dir: str | Path | None = None,
     site_config: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Batch-0 calibration: audit active survival, decoy rejection, and rules cutting the active series."""
-    preset = get_preset(preset_name)
+    """3-point Batch-0 calibration: actives (with atom indices), decoys, approved FDA drugs FPR, unique_kills_by_rule, and counterscreens."""
+    actives_recs = load_input_records(actives_path)
+    policy = resolve_policy(
+        preset_name=preset_name,
+        policy_path=policy_path,
+        modality=modality,
+        route=route,
+        stage=stage,
+        assay=assay,
+        allow_warheads=allow_warheads,
+        exempt_smarts=exempt_smarts,
+        probe_smiles=[r["smiles_raw"] for r in actives_recs],
+    )
     eff_lilly = resolve_lilly_backend(lilly_backend)
-    warheads = list(allow_warheads or [])
-    if preset.enable_warhead_masking and not warheads:
-        warheads = [
-            "acrylamide",
-            "chloroacetamide",
-            "vinyl_sulfone",
-            "nitrile",
-            "sulfonyl_fluoride",
-            "epoxide",
-        ]
 
-    def _eval_set(file_path: str | Path) -> dict[str, Any]:
-        recs = load_input_records(file_path)
+    def _eval_records(
+        recs: list[dict[str, Any]], *, include_atoms: bool = False
+    ) -> dict[str, Any]:
         n_total = len(recs)
         n_survived = 0
         rule_hits: Counter[str] = Counter()
+        unique_kills: Counter[str] = Counter()
+        cs_counts: Counter[str] = Counter()
         cut_examples: list[dict[str, Any]] = []
         for rec in recs:
             mol, std_smi, err = standardize_molecule(
                 rec["smiles_raw"],
-                allow_metals=preset.allow_metals,
-                keep_largest_fragment=preset.require_single_fragment,
+                allow_metals=policy.allow_metals,
+                keep_largest_fragment=policy.require_single_fragment,
             )
             mod = detect_modality(mol)
             scores = compute_physichem_and_medchem_scores(mol)
             alerts = evaluate_dual_track_alerts(
                 mol,
-                allow_warheads=warheads,
-                lilly_cutoff=preset.lilly_demerit_cutoff,
+                allow_warheads=list(policy.allow_warheads),
+                exempt_smarts=list(policy.exempt_smarts),
+                assay=policy.assay,
+                lilly_cutoff=policy.lilly_demerit_cutoff,
                 lilly_backend=eff_lilly,
+                include_atom_indices=include_atoms,
             )
-            ok, stage, code, reason, failed = _evaluate_record_gates(
+            cro = evaluate_cro_red_flags(mol)
+            ok, _stage, code, _reason, failed, rule_atoms = _evaluate_record_gates(
                 mol=mol,
                 parse_error=err,
                 raw_smiles=rec["smiles_raw"],
-                preset=preset,
+                policy=policy,
                 mod_dict=mod.to_dict(),
                 scores=scores,
                 alerts=alerts,
-                effective_bounds=preset.descriptor_bounds,
+                effective_bounds=policy.descriptor_bounds,
             )
             if ok:
                 n_survived += 1
+                for f in _collect_counterscreen_flags(
+                    policy=policy, scores=scores, alerts=alerts, cro=cro
+                ):
+                    cs_counts[f] += 1
             else:
                 for rule in failed:
                     rule_hits[rule] += 1
+                if len(failed) == 1:
+                    unique_kills[failed[0]] += 1
                 if len(cut_examples) < 10:
                     cut_examples.append(
                         {
@@ -1006,6 +1350,7 @@ def calibrate_preset(
                             "modality": mod.primary_modality,
                             "first_rejection": code,
                             "failed_rules": failed,
+                            "atom_indices": rule_atoms if include_atoms else {},
                         }
                     )
         return {
@@ -1017,14 +1362,46 @@ def calibrate_preset(
             "rules_cutting_set": [
                 {"rule": k, "count": v} for k, v in rule_hits.most_common(15)
             ],
+            "unique_kills_by_rule": [
+                {"rule": k, "count": v} for k, v in unique_kills.most_common(15)
+            ],
+            "counterscreen_checklist": [
+                {
+                    "flag": k,
+                    "surviving_count": v,
+                    "recommended_assay": ASSAY_RISK_GUIDANCE.get(k, "Review manually."),
+                }
+                for k, v in cs_counts.most_common()
+            ],
             "sample_rejected": cut_examples,
         }
 
-    actives_report = _eval_set(actives_path)
-    decoys_report = _eval_set(decoys_path) if decoys_path else None
+    actives_report = _eval_records(actives_recs, include_atoms=True)
+    decoys_report = (
+        _eval_records(load_input_records(decoys_path), include_atoms=False)
+        if decoys_path
+        else None
+    )
+
+    fda_raw = _load_approved_drugs_reference(
+        modality=policy.modality, route=policy.route
+    )
+    fda_recs = [
+        {"mol_idx": d["name"], "smiles_raw": d["smiles"], "model_name": "fda_ref"}
+        for d in fda_raw
+    ]
+    fda_eval = _eval_records(fda_recs, include_atoms=False)
+    fda_rule_fpr = [
+        {
+            "rule": item["rule"],
+            "count": item["count"],
+            "fpr": round(item["count"] / max(1, len(fda_recs)), 4),
+        }
+        for item in fda_eval["rules_cutting_set"]
+    ]
 
     recommendations: list[str] = []
-    for item in actives_report["rules_cutting_set"][:5]:
+    for item in actives_report["rules_cutting_set"][:6]:
         rule = item["rule"]
         if rule.startswith("desc_"):
             recommendations.append(
@@ -1032,18 +1409,22 @@ def calibrate_preset(
             )
         elif rule in {"alert:Lilly", "alert:NIBR"}:
             recommendations.append(
-                "If actives carry an intentional covalent warhead, use --preset covalent or --allow-warhead <name>."
+                "If actives carry an intentional covalent warhead, pass --modality covalent --allow-warhead <name>."
             )
-        elif rule == "alert:PAINS":
+        elif rule in {"alert:PAINS", "alert:AssayInterference"}:
             recommendations.append(
-                "Inspect PAINS hits on actives with funnelkit inspect before disabling PAINS globally."
+                "Inspect atom indices on cut actives: switch --assay spr/dsf for biophysical screening or pass --exempt-smarts <pharmacophore>."
+            )
+        elif rule == "alert:Genotox":
+            recommendations.append(
+                "Review genotox alert on actives; verify Ames data or exempt intentional motif via --exempt-smarts."
             )
         elif (
             rule.startswith("disallowed_elements")
             or rule == "metal_charge_conservation_failed"
         ):
             recommendations.append(
-                "Switch to --preset peptide-rlt for metallated chelators or peptide conjugates."
+                "Switch to --modality rlt-chelator (or --preset peptide-rlt) for metallated chelators."
             )
 
     enrichment: float | None = None
@@ -1058,10 +1439,20 @@ def calibrate_preset(
 
     report = {
         "funnelkit_version": __version__,
-        "preset": preset.name,
+        "preset": policy.name,
+        "policy": policy.to_dict(),
         "lilly_backend": eff_lilly,
         "actives": actives_report,
         "decoys": decoys_report,
+        "approved_drugs_benchmark": {
+            "reference_count": len(fda_recs),
+            "modality": policy.modality,
+            "route": policy.route,
+            "survival_rate": fda_eval["survival_rate"],
+            "overall_fpr": fda_eval["rejection_rate"],
+            "rule_fpr": fda_rule_fpr,
+            "unique_kills_by_rule": fda_eval["unique_kills_by_rule"],
+        },
         "enrichment_ratio": None if enrichment == float("inf") else enrichment,
         "enrichment_infinite": enrichment == float("inf"),
         "recommendations": list(dict.fromkeys(recommendations)),
@@ -1072,6 +1463,7 @@ def calibrate_preset(
         (target_dir / "calibration.json").write_text(
             json.dumps(report, indent=2) + "\n", encoding="utf-8"
         )
+        (target_dir / "policy.toml").write_text(policy.to_toml(), encoding="utf-8")
     return report
 
 
@@ -1083,11 +1475,13 @@ def select_candidates(
     max_per_cluster: int = 2,
     tanimoto_radius: float = 0.35,
     score_column: str = "composite_score",
+    pareto: bool = False,
+    ood_quota: float = 0.15,
     compute_mmp: bool = True,
     out_dir: str | Path | None = None,
     sdf_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Select diverse top-N candidates from a FunnelKit run directory or registry CSV/Parquet."""
+    """Select diverse top-N candidates (scalar or 4-axis Pareto front with OOD novelty quota)."""
     src = Path(source_path).expanduser().resolve()
     if src.is_dir():
         candidate_csv = src / "molecules.csv"
@@ -1098,15 +1492,26 @@ def select_candidates(
         raise FileNotFoundError(f"Registry file not found: {src}")
 
     df = pd.read_parquet(src) if src.suffix.lower() == ".parquet" else pd.read_csv(src)
-    selected = select_diverse_shortlist(
-        df,
-        n_select=n_select,
-        max_per_scaffold=max_per_scaffold,
-        max_per_cluster=max_per_cluster,
-        tanimoto_radius=tanimoto_radius,
-        score_column=score_column,
-        only_survived=True,
-    )
+    if pareto:
+        selected = select_pareto_shortlist(
+            df,
+            n_select=n_select,
+            max_per_scaffold=max_per_scaffold,
+            max_per_cluster=max_per_cluster,
+            tanimoto_radius=tanimoto_radius,
+            ood_quota=ood_quota,
+            only_survived=True,
+        )
+    else:
+        selected = select_diverse_shortlist(
+            df,
+            n_select=n_select,
+            max_per_scaffold=max_per_scaffold,
+            max_per_cluster=max_per_cluster,
+            tanimoto_radius=tanimoto_radius,
+            score_column=score_column,
+            only_survived=True,
+        )
     mmp_pairs = (
         find_single_cut_mmp_pairs(selected)
         if (compute_mmp and not selected.empty)
@@ -1152,11 +1557,18 @@ def select_candidates(
         if "tanimoto_cluster_id" in selected.columns and not selected.empty
         else 0
     )
+    n_ood_slots = (
+        int((selected["selection_slot"] == "ood_novelty_quota").sum())
+        if "selection_slot" in selected.columns and not selected.empty
+        else 0
+    )
     return {
         "funnelkit_version": __version__,
         "source": str(src),
+        "mode": "pareto" if pareto else "scalar",
         "requested": n_select,
         "selected_count": len(selected),
+        "ood_novelty_quota_filled": n_ood_slots,
         "distinct_scaffolds": n_scaffolds,
         "distinct_tanimoto_clusters": n_clusters,
         "mmp_pair_count": len(mmp_pairs),
