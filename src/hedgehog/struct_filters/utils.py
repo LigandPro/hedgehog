@@ -3,6 +3,7 @@ import importlib
 import io
 import json
 import os
+import platform
 import sys
 import threading
 import warnings
@@ -18,7 +19,7 @@ warnings.filterwarnings("ignore", category=FutureWarning)
 
 from rdkit import Chem
 
-# Add local Lilly binaries to PATH before importing LillyDemeritsFilters
+# Add bundled Linux x86_64 Lilly binaries to PATH only on matching host platforms
 _LILLY_BIN_PATH = (
     Path(__file__).parent
     / ".."
@@ -28,7 +29,11 @@ _LILLY_BIN_PATH = (
     / "lilly_medchem_rules"
     / "bin"
 ).resolve()
-if _LILLY_BIN_PATH.exists():
+if (
+    _LILLY_BIN_PATH.exists()
+    and platform.system() == "Linux"
+    and platform.machine().lower() in {"x86_64", "amd64"}
+):
     current_path = os.environ.get("PATH", "")
     lilly_str = str(_LILLY_BIN_PATH)
     if lilly_str not in current_path:

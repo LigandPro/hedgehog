@@ -72,6 +72,19 @@ Use the PyPI package only if you already manage your own config files and input 
 uv run hedgehog --stage descriptors --stage struct_filters --force-new
 ```
 
+### FunnelKit CLI (Agent-Ready Filtering & Selection)
+
+`funnelkit` is bundled in the same package alongside `hedgehog` and `hedge` for deterministic automation, modality-aware filtering, single-warhead masking, stock/CRO triage, calibration, and diverse shortlist selection:
+
+```bash
+uv run funnelkit doctor --json
+uv run funnelkit presets
+uv run funnelkit inspect "C=CC(=O)Nc1ccccc1" --allow-warhead acrylamide --json
+uv run funnelkit calibrate --actives actives.csv --decoys decoys.csv --preset hit-triage
+uv run funnelkit run --mols candidates.csv --out results/triage --preset hit-triage
+uv run funnelkit select results/triage --n 24 --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist
+```
+
 This avoids docking and retrosynthesis. Use it as the first validation that the
 local environment, bundled examples, descriptor calculation, and structural
 filters are working.
