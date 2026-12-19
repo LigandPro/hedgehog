@@ -38,6 +38,23 @@ def compute_inchikeys(
     return ik, ik14, murcko_smi, murcko_ik14
 
 
+def classify_procurement_status(
+    *,
+    modality: str | None,
+    in_stock_exact: bool,
+    in_stock_core: bool,
+) -> str:
+    """Classify procurement path: In-Stock, Core-in-Stock, SPPS / Conjugation, or Custom CASP."""
+    mod = (modality or "").strip().lower()
+    if in_stock_exact:
+        return "In-Stock"
+    if mod in {"peptide", "rlt_chelator", "rlt-chelator", "organometallic"}:
+        return "SPPS / Conjugation"
+    if in_stock_core:
+        return "Core-in-Stock"
+    return "Custom CASP"
+
+
 @dataclass
 class StockCatalogIndex:
     """Indexed stock lookup supporting SQLite catalogues and CSV stock directories."""
@@ -235,6 +252,86 @@ class StockCatalogIndex:
                     results[idx]["in_stock_core"] = True
                     results[idx]["core_stock_sources"].append(source_name)
 
+        return results
+
+    def lookup_prices(
+        self,
+        canonical_isomeric_smiles: list[str | None],
+    ) -> list[dict[str, Any]]:
+        """Query exact isomeric SMILES USD/g offers from RetroKit catalogue.sqlite (6 public catalogues)."""
+        has_db = bool(self.buyables_sqlite and self.buyables_sqlite.is_file())
+        coverage_note = "public_catalogues_only_not_bldpharm" if has_db else None
+        results = [
+            {
+                "min_price_usd_per_g": None,
+                "best_supplier": None,
+                "offer_count": 0,
+                "price_sources": [],
+                "price_coverage_note": coverage_note,
+            }
+            for _ in canonical_isomeric_smiles
+        ]
+        if not has_db or not canonical_isomeric_smiles:
+            return results
+
+        unique_smiles = sorted({s for s in canonical_isomeric_smiles if s})
+        if not unique_smiles:
+            return results
+
+        offers_by_smiles: dict[str, list[tuple[float | None, str, str]]] = {}
+        conn = sqlite3.connect(str(self.buyables_sqlite))
+        try:
+            cur = conn.cursor()
+            tables = {
+                r[0]
+                for r in cur.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if "offers" not in tables:
+                return results
+            chunk = 800
+            for i in range(0, len(unique_smiles), chunk):
+                part = unique_smiles[i : i + chunk]
+                placeholders = ",".join("?" for _ in part)
+                for smi, src, raw_data in cur.execute(
+                    f"SELECT smiles, source, data FROM offers WHERE smiles IN ({placeholders})",
+                    part,
+                ):
+                    try:
+                        payload = json.loads(raw_data) if raw_data else {}
+                    except ValueError:
+                        payload = {}
+                    raw_price = payload.get("price_per_gram_usd")
+                    price_val: float | None = None
+                    if raw_price is not None:
+                        try:
+                            p = float(raw_price)
+                            if p > 0:
+                                price_val = round(p, 2)
+                        except (TypeError, ValueError):
+                            price_val = None
+                    supplier = str(payload.get("supplier") or src or "")
+                    offers_by_smiles.setdefault(smi, []).append(
+                        (price_val, supplier, str(src or ""))
+                    )
+        finally:
+            conn.close()
+
+        for idx, smi in enumerate(canonical_isomeric_smiles):
+            if not smi or smi not in offers_by_smiles:
+                continue
+            offers = offers_by_smiles[smi]
+            priced = [o for o in offers if o[0] is not None]
+            sources = sorted({o[2] for o in offers if o[2]})
+            if priced:
+                best = min(priced, key=lambda o: o[0])
+                results[idx]["min_price_usd_per_g"] = best[0]
+                results[idx]["best_supplier"] = best[1] or None
+            else:
+                results[idx]["best_supplier"] = offers[0][1] or None
+            results[idx]["offer_count"] = len(offers)
+            results[idx]["price_sources"] = sources
         return results
 
     @staticmethod

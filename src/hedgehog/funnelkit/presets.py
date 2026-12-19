@@ -1,315 +1,228 @@
-"""Preset catalog for FunnelKit across chemical modalities and project stages."""
+"""Preset catalog for FunnelKit built cleanly on top of the 5-axis FilterPolicy engine."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from pathlib import Path
 
-
-@dataclass(frozen=True)
-class FunnelPreset:
-    """Declarative filtering, modality exemption, and ranking policy."""
-
-    name: str
-    description: str
-    target_modalities: tuple[str, ...]
-    descriptor_bounds: dict[str, tuple[float | None, float | None]]
-    allowed_atoms: tuple[str, ...]
-    allow_metals: bool = False
-    require_single_fragment: bool = True
-    enforce_pains: bool = True
-    enforce_nibr: bool = True
-    nibr_max_severity: int = 10
-    enforce_lilly: bool = True
-    lilly_demerit_cutoff: int = 160
-    enforce_molgraph: bool = True
-    molgraph_max_severity: int = 5
-    enforce_protecting_groups: bool = True
-    max_undefined_stereo: int = 2
-    enable_warhead_masking: bool = False
-    check_metal_charge_conservation: bool = False
-    preserve_invalid_rows: bool = True
-    compute_modern_medchem: bool = True
-    compute_stock_triage: bool = True
-    compute_cro_flags: bool = True
-    ranking_weights: dict[str, float] = field(default_factory=dict)
-
-    def to_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
-        payload["target_modalities"] = list(self.target_modalities)
-        payload["allowed_atoms"] = list(self.allowed_atoms)
-        payload["descriptor_bounds"] = {
-            key: [low, high] for key, (low, high) in self.descriptor_bounds.items()
-        }
-        return payload
-
-
-_SMALL_MOL_ATOMS = ("C", "N", "O", "S", "F", "Cl", "Br", "I", "P", "H", "B", "Si")
-_RLT_ATOMS = _SMALL_MOL_ATOMS + (
-    "Lu",
-    "Ac",
-    "Ga",
-    "In",
-    "Cu",
-    "Zr",
-    "Pb",
-    "Y",
-    "Tc",
-    "Re",
-    "Gd",
-    "La",
-    "Bi",
-    "Sc",
-    "Tb",
-    "Sm",
+from hedgehog.funnelkit.policy import (
+    FilterPolicy,
+    build_policy,
+    infer_batch_modality,
+    load_policy_toml,
 )
 
+# Backward-compatible alias so callers importing FunnelPreset continue working seamlessly.
+FunnelPreset = FilterPolicy
 
-PRESETS: dict[str, FunnelPreset] = {
-    "hit-triage": FunnelPreset(
+PRESETS: dict[str, FilterPolicy] = {
+    "hit-triage": build_policy(
         name="hit-triage",
         description=(
-            "Balanced early-discovery triage calibrated on ZINC250k+ChEMBL34 bounds "
-            "with low-noise hard gates (PAINS, NIBR<10, Lilly<160, MolGraph<5, "
-            "protecting groups, undefined stereocenters<=2)."
+            "Early-discovery virtual-library triage: hard-rejects chemical instability, protecting groups, "
+            "Bredt violations, unseen ChEMBL rings, direct electrophiles, and assay-relevant PAINS while "
+            "keeping reactive metabolites and developability risks in soft ranking/counterscreens (no brittle MW/QED cuts)."
         ),
-        target_modalities=("small_molecule",),
-        descriptor_bounds={
-            "mw": (164.0, 603.0),
-            "clogp": (-2.2, 5.5),
-            "tpsa": (7.0, 183.0),
-            "hbd": (0.0, 5.0),
-            "hba": (0.0, 11.0),
-            "rotb": (0.0, 10.0),
-            "n_heavy_atoms": (11.0, 43.0),
-            "n_rings": (0.0, 7.0),
-            "n_arom_rings": (0.0, 5.0),
-            "qed": (0.17, 1.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        ranking_weights={
-            "qed": 0.30,
-            "sa_desirability": 0.20,
-            "stock_bonus": 0.20,
-            "alert_cleanliness": 0.20,
-            "modern_motif_bonus": 0.10,
-        },
+        modality="small-molecule",
+        route="oral",
+        stage="virtual-screen",
+        assay="unknown",
+        selection_reason="Named preset hit-triage (small-molecule / oral / virtual-screen).",
     ),
-    "lead-opt": FunnelPreset(
+    "hts-triage": build_policy(
+        name="hts-triage",
+        description=(
+            "Experimental HTS hit triage: hard-rejects only chemical instability, protecting groups, and Bredt violations "
+            "while converting PAINS, aggregation, electrophiles, and reactive metabolites into counterscreen checklists "
+            "so real experimental hits are never blindly deleted."
+        ),
+        modality="small-molecule",
+        route="oral",
+        stage="hts-hit-triage",
+        assay="unknown",
+        selection_reason="Named preset hts-triage (small-molecule / oral / hts-hit-triage; real hits preserved with counterscreens).",
+    ),
+    "lead-opt": build_policy(
         name="lead-opt",
         description=(
-            "Tighter medicinal-chemistry lead optimization envelope favoring oral "
-            "drug-like properties, low lipophilicity risk, and clean liability profiles."
+            "Lead optimization: strict genotoxicity/instability/electrophile gates and tight stereochemistry "
+            "(undefined<=1), without brittle hard MW<=500 or QED>=0.35 cutoffs; optimizes PFI, LLE, and QED in ranking."
         ),
-        target_modalities=("small_molecule",),
-        descriptor_bounds={
-            "mw": (200.0, 500.0),
-            "clogp": (-1.0, 4.5),
-            "tpsa": (20.0, 140.0),
-            "hbd": (0.0, 4.0),
-            "hba": (0.0, 10.0),
-            "rotb": (0.0, 8.0),
-            "n_heavy_atoms": (14.0, 36.0),
-            "n_rings": (1.0, 5.0),
-            "n_arom_rings": (0.0, 4.0),
-            "qed": (0.35, 1.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        lilly_demerit_cutoff=120,
-        max_undefined_stereo=1,
-        ranking_weights={
-            "qed": 0.30,
-            "sa_desirability": 0.20,
-            "stock_bonus": 0.15,
-            "alert_cleanliness": 0.25,
-            "modern_motif_bonus": 0.10,
-        },
+        modality="small-molecule",
+        route="oral",
+        stage="lead-opt",
+        assay="unknown",
+        selection_reason="Named preset lead-opt (small-molecule / oral / lead-opt; no hard MW/QED cuts).",
     ),
-    "fragment-ro3": FunnelPreset(
+    "fragment-ro3": build_policy(
         name="fragment-ro3",
         description=(
-            "Fragment-based drug discovery Rule-of-3 profile (MW<=300, cLogP<=3, "
-            "HBD<=3, HBA<=3, RotB<=3, TPSA<=60) with low-noise reactivity gates."
+            "Rule-of-3 fragment library triage (MW<=300, HBD<=3, RotB<=4) with strict instability and "
+            "electrophile hygiene suitable for biophysical fragment screening."
         ),
-        target_modalities=("fragment", "small_molecule"),
-        descriptor_bounds={
-            "mw": (90.0, 300.0),
-            "clogp": (-2.0, 3.0),
-            "tpsa": (0.0, 60.0),
-            "hbd": (0.0, 3.0),
-            "hba": (0.0, 3.0),
-            "rotb": (0.0, 3.0),
-            "n_heavy_atoms": (6.0, 22.0),
-            "n_rings": (0.0, 3.0),
-            "n_arom_rings": (0.0, 2.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        max_undefined_stereo=1,
-        ranking_weights={
-            "qed": 0.25,
-            "sa_desirability": 0.25,
-            "stock_bonus": 0.25,
-            "alert_cleanliness": 0.25,
-        },
+        modality="fragment",
+        route="oral",
+        stage="virtual-screen",
+        assay="unknown",
+        selection_reason="Named preset fragment-ro3 (fragment / oral / virtual-screen).",
     ),
-    "covalent": FunnelPreset(
+    "covalent": build_policy(
         name="covalent",
         description=(
-            "Intentional covalent inhibitor profile: masks strictly one target "
-            "warhead during alert evaluation so the intended electrophile passes "
-            "while second extraneous electrophiles and PAINS cores are still caught."
+            "Covalent inhibitor triage with single-warhead masking (masks strictly ONE target warhead, "
+            "still blocking any second extraneous electrophile and assay-relevant PAINS)."
         ),
-        target_modalities=("covalent", "small_molecule"),
-        descriptor_bounds={
-            "mw": (160.0, 650.0),
-            "clogp": (-2.0, 5.5),
-            "tpsa": (15.0, 180.0),
-            "hbd": (0.0, 5.0),
-            "hba": (0.0, 11.0),
-            "rotb": (0.0, 10.0),
-            "n_heavy_atoms": (11.0, 48.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        enable_warhead_masking=True,
-        lilly_demerit_cutoff=180,
-        ranking_weights={
-            "qed": 0.25,
-            "sa_desirability": 0.20,
-            "stock_bonus": 0.15,
-            "alert_cleanliness": 0.30,
-            "modern_motif_bonus": 0.10,
-        },
+        modality="covalent",
+        route="oral",
+        stage="virtual-screen",
+        assay="unknown",
+        selection_reason="Named preset covalent (covalent / oral / virtual-screen).",
     ),
-    "macrocycle-bro5": FunnelPreset(
-        name="macrocycle-bro5",
-        description=(
-            "Beyond-Rule-of-5 macrocycle and PROTAC profile: expands physicochemical "
-            "envelopes and relaxes Lilly/PAINS deletion to diagnostic scoring."
-        ),
-        target_modalities=("macrocycle", "protac"),
-        descriptor_bounds={
-            "mw": (350.0, 1200.0),
-            "clogp": (-3.0, 7.5),
-            "tpsa": (40.0, 280.0),
-            "hbd": (0.0, 8.0),
-            "hba": (0.0, 18.0),
-            "rotb": (0.0, 20.0),
-            "n_heavy_atoms": (24.0, 90.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        enforce_lilly=False,
-        enforce_molgraph=False,
-        max_undefined_stereo=4,
-        ranking_weights={
-            "qed": 0.15,
-            "sa_desirability": 0.25,
-            "stock_bonus": 0.20,
-            "alert_cleanliness": 0.25,
-            "modern_motif_bonus": 0.15,
-        },
-    ),
-    "peptide-rlt": FunnelPreset(
-        name="peptide-rlt",
-        description=(
-            "Cyclic/linear peptides and radiopharmaceutical (RLT) chelator conjugates: "
-            "disables small-molecule Ro5/PAINS/Lilly blind deletion, permits radiometals, "
-            "and enforces formal charge conservation checks on chelator complexes."
-        ),
-        target_modalities=("peptide", "rlt_chelator", "macrocycle"),
-        descriptor_bounds={
-            "mw": (200.0, 3500.0),
-            "tpsa": (40.0, 1200.0),
-            "hbd": (0.0, 40.0),
-            "hba": (0.0, 60.0),
-            "rotb": (0.0, 60.0),
-        },
-        allowed_atoms=_RLT_ATOMS,
-        allow_metals=True,
-        require_single_fragment=False,
-        enforce_pains=False,
-        enforce_nibr=False,
-        enforce_lilly=False,
-        enforce_molgraph=False,
-        enforce_protecting_groups=True,
-        max_undefined_stereo=8,
-        check_metal_charge_conservation=True,
-        ranking_weights={
-            "alert_cleanliness": 0.40,
-            "sa_desirability": 0.30,
-            "stock_bonus": 0.30,
-        },
-    ),
-    "cns": FunnelPreset(
+    "cns": build_policy(
         name="cns",
         description=(
-            "Central nervous system (BBB-penetrant) profile emphasizing CNS MPO>=4.0, "
-            "MW<=450, TPSA<=90, HBD<=3, and moderate lipophilicity."
+            "CNS/BBB triage with passive-compartment bounds (HBD<=3, TPSA<=115), carboxylic-acid BBB warning, "
+            "and strong ranking priority on refined CNS MPO (no brittle hard approximate cns_mpo cutoff)."
         ),
-        target_modalities=("small_molecule",),
-        descriptor_bounds={
-            "mw": (150.0, 450.0),
-            "clogp": (0.0, 4.5),
-            "tpsa": (10.0, 90.0),
-            "hbd": (0.0, 3.0),
-            "hba": (0.0, 8.0),
-            "rotb": (0.0, 8.0),
-            "n_heavy_atoms": (10.0, 33.0),
-            "cns_mpo": (3.5, 6.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        lilly_demerit_cutoff=140,
-        max_undefined_stereo=1,
-        ranking_weights={
-            "cns_mpo_norm": 0.35,
-            "qed": 0.20,
-            "sa_desirability": 0.15,
-            "stock_bonus": 0.10,
-            "alert_cleanliness": 0.20,
-        },
+        modality="small-molecule",
+        route="cns",
+        stage="hit-to-lead",
+        assay="unknown",
+        selection_reason="Named preset cns (small-molecule / cns / hit-to-lead; CNS MPO in ranking).",
     ),
-    "gen-audit": FunnelPreset(
+    "macrocycle-bro5": build_policy(
+        name="macrocycle-bro5",
+        description=(
+            "Beyond-Rule-of-5 macrocycles and PROTACs (MW<=1250, TPSA<=260, IMHB chameleon scoring): "
+            "PAINS, NIBR, and Lilly demerits are advisory counterscreen flags; macrocycle rings exempt from RingSystems."
+        ),
+        modality="macrocycle",
+        route="oral",
+        stage="hit-to-lead",
+        assay="unknown",
+        selection_reason="Named preset macrocycle-bro5 (macrocycle / oral / hit-to-lead; PAINS/NIBR advisory).",
+    ),
+    "peptide-rlt": build_policy(
+        name="peptide-rlt",
+        description=(
+            "Peptides, peptidomimetics, and radiopharmaceutical chelator complexes (DOTA/NOTA/DTPA/HBED): "
+            "allows metals and multi-fragment complexes, enforces formal charge conservation, and flags small-mol alerts."
+        ),
+        modality="rlt-chelator",
+        route="iv",
+        stage="hit-to-lead",
+        assay="unknown",
+        selection_reason="Named preset peptide-rlt (rlt-chelator / iv / hit-to-lead).",
+    ),
+    "gen-audit": build_policy(
         name="gen-audit",
         description=(
-            "Generative model benchmark audit: preserves invalid/empty input rows in "
-            "denominators, computes modern-medchem motif saturation and topology "
-            "diversity, and applies calibrated ZINC250k+ChEMBL34 hit-triage gates."
+            "Strict generative-RL / virtual-screen audit preserving every invalid/empty row for honest denominator, "
+            "enforcing ChEMBL RingSystems, Bredt, protecting groups, direct electrophiles, and assay interference."
         ),
-        target_modalities=("small_molecule",),
-        descriptor_bounds={
-            "mw": (164.0, 603.0),
-            "clogp": (-2.2, 5.5),
-            "tpsa": (7.0, 183.0),
-            "hbd": (0.0, 5.0),
-            "hba": (0.0, 11.0),
-            "rotb": (0.0, 10.0),
-            "n_heavy_atoms": (11.0, 43.0),
-            "n_rings": (0.0, 7.0),
-            "n_arom_rings": (0.0, 5.0),
-            "qed": (0.17, 1.0),
-        },
-        allowed_atoms=_SMALL_MOL_ATOMS,
-        preserve_invalid_rows=True,
-        compute_modern_medchem=True,
-        ranking_weights={
-            "qed": 0.25,
-            "sa_desirability": 0.20,
-            "stock_bonus": 0.15,
-            "alert_cleanliness": 0.20,
-            "modern_motif_bonus": 0.20,
-        },
+        modality="small-molecule",
+        route="oral",
+        stage="generative-rl",
+        assay="unknown",
+        selection_reason="Named preset gen-audit (small-molecule / oral / generative-rl).",
     ),
 }
 
 
-def get_preset(name: str) -> FunnelPreset:
-    """Return a named FunnelPreset or raise KeyError with available names."""
+def get_preset(name: str) -> FilterPolicy:
+    """Return a named preset (or raise KeyError with available names)."""
     key = name.strip().lower()
     if key not in PRESETS:
-        available = ", ".join(sorted(PRESETS))
+        available = ", ".join(["auto", *sorted(PRESETS.keys())])
         raise KeyError(f"Unknown preset {name!r}. Available presets: {available}")
     return PRESETS[key]
 
 
-def list_presets() -> list[FunnelPreset]:
-    """Return all registered presets in deterministic order."""
-    return [PRESETS[k] for k in PRESETS]
+def list_presets() -> list[FilterPolicy]:
+    """Return all packaged presets in stable order."""
+    return list(PRESETS.values())
+
+
+def resolve_policy(
+    *,
+    preset_name: str | None = "auto",
+    policy_path: str | Path | None = None,
+    modality: str | None = None,
+    route: str | None = None,
+    stage: str | None = None,
+    assay: str | None = None,
+    commercial_only: bool | None = None,
+    allow_warheads: list[str] | None = None,
+    exempt_smarts: list[str] | None = None,
+    probe_smiles: list[str] | None = None,
+) -> FilterPolicy:
+    """Resolve an effective 5-axis FilterPolicy from policy.toml, preset (or auto), and composable CLI axes."""
+    if policy_path is not None:
+        base = load_policy_toml(policy_path)
+        reason_parts = [base.selection_reason]
+    elif preset_name and preset_name.strip().lower() != "auto":
+        base = get_preset(preset_name)
+        reason_parts = [base.selection_reason]
+    else:
+        inferred_mod, inferred_warheads, auto_reason = infer_batch_modality(
+            probe_smiles or []
+        )
+        chosen_mod = modality or inferred_mod
+        chosen_stage = stage or "virtual-screen"
+        chosen_route = route or (
+            "iv" if chosen_mod in {"peptide", "rlt-chelator"} else "oral"
+        )
+        chosen_assay = assay or "unknown"
+        chosen_warheads = list(allow_warheads) if allow_warheads else inferred_warheads
+        return build_policy(
+            name=f"auto:{chosen_mod}/{chosen_route}/{chosen_stage}",
+            modality=chosen_mod,
+            route=chosen_route,
+            stage=chosen_stage,
+            assay=chosen_assay,
+            commercial_only=True if commercial_only is None else commercial_only,
+            allow_warheads=chosen_warheads,
+            exempt_smarts=exempt_smarts,
+            selection_reason=auto_reason,
+        )
+
+    # Apply composable axis overrides on top of a named preset or policy.toml
+    any_axis_override = (
+        any(x is not None for x in (modality, route, stage, assay, commercial_only))
+        or bool(allow_warheads)
+        or bool(exempt_smarts)
+    )
+    if not any_axis_override:
+        return base
+
+    eff_mod = modality or base.modality
+    eff_route = route or base.route
+    eff_stage = stage or base.stage
+    eff_assay = assay or base.assay
+    eff_comm = base.commercial_only if commercial_only is None else commercial_only
+    eff_warheads = list(allow_warheads) if allow_warheads else list(base.allow_warheads)
+    eff_exempts = list(dict.fromkeys([*base.exempt_smarts, *(exempt_smarts or [])]))
+    overrides_desc = ", ".join(
+        f"{k}={v}"
+        for k, v in (
+            ("modality", modality),
+            ("route", route),
+            ("stage", stage),
+            ("assay", assay),
+            ("exempt_smarts", exempt_smarts),
+        )
+        if v
+    )
+    reason_parts.append(f"Composed overrides: {overrides_desc}.")
+    return build_policy(
+        name=f"{base.name}+{eff_mod}/{eff_route}/{eff_stage}"
+        if any(x is not None for x in (modality, route, stage))
+        else base.name,
+        modality=eff_mod,
+        route=eff_route,
+        stage=eff_stage,
+        assay=eff_assay,
+        commercial_only=eff_comm,
+        allow_warheads=eff_warheads,
+        exempt_smarts=eff_exempts,
+        selection_reason=" ".join(reason_parts),
+    )

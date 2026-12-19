@@ -13,6 +13,7 @@ admetforge_catalog = "/mnt/ligandpro/shared_storage/admetforge/catalogs"
 fleet_bin_dir = "/mnt/ligandpro/fleet-bin"
 
 [tools]
+predict_kit_bin = "predict-kit"
 admetforge_bin = "admetforge"
 retrokit_bin = "retrokit"
 cofoldkit_bin = "cofoldkit"
@@ -21,9 +22,10 @@ gnina_bin = "gnina"
 smina_bin = "smina"
 
 [defaults]
-preset = "hit-triage"
+preset = "auto"
 lilly_backend = "auto"
 n_jobs = 4
 tanimoto_radius = 0.35
 max_per_scaffold = 2
 max_per_cluster = 2
+ood_quota = 0.15

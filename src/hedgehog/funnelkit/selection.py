@@ -260,3 +260,313 @@ def write_shortlist_sdf(df: pd.DataFrame, output_sdf: Path) -> int:
     finally:
         writer.close()
     return written
+
+
+def _norm_clip(
+    val: Any, low: float, high: float, *, invert: bool = False
+) -> float | None:
+    if val is None or pd.isna(val):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if high <= low:
+        return 0.5
+    x = max(0.0, min(1.0, (f - low) / (high - low)))
+    return (1.0 - x) if invert else x
+
+
+def compute_pareto_axes(df: pd.DataFrame) -> pd.DataFrame:
+    """Compute four orthogonal [0, 1] objectives: 3D binding, ADMET reliability, synthesis feasibility, and medchem quality."""
+    out = df.copy()
+    a3d_list: list[float] = []
+    aadmet_list: list[float] = []
+    asyn_list: list[float] = []
+    amed_list: list[float] = []
+
+    for _, row in out.iterrows():
+        # Axis 1: 3D binding & physical pose validity
+        c3d: list[float] = []
+        for v in (
+            _norm_clip(row.get("cofold_pic50"), 4.0, 9.0),
+            _norm_clip(row.get("cofold_affinity_prob"), 0.0, 1.0),
+            _norm_clip(row.get("cofold_ipsae"), 0.2, 0.9),
+            _norm_clip(row.get("cofold_iptm"), 0.3, 0.95),
+            _norm_clip(row.get("cofold_consensus_rmsd"), 0.0, 3.0, invert=True),
+        ):
+            if v is not None:
+                c3d.append(v)
+        pb = row.get("cofold_posebusters_pass")
+        ik_ok = row.get("cofold_inchikey27_preserved")
+        base_3d = sum(c3d) / len(c3d) if c3d else 0.5
+        if pd.notna(pb) and not bool(pb):
+            base_3d *= 0.25
+        if pd.notna(ik_ok) and not bool(ik_ok):
+            base_3d *= 0.10
+        a3d_list.append(round(base_3d, 4))
+
+        # Axis 2: ADMET reliability & developability
+        cadmet: list[float] = []
+        p_win = _norm_clip(row.get("admet_prob_in_window"), 0.0, 1.0)
+        if p_win is not None:
+            cadmet.append(p_win)
+        pfi_s = _norm_clip(row.get("pfi"), 3.0, 8.0, invert=True)
+        if pfi_s is not None:
+            cadmet.append(pfi_s)
+        base_admet = sum(cadmet) / len(cadmet) if cadmet else 0.5
+        if (
+            bool(row.get("admet_high_conf_in_domain_tox", False))
+            if pd.notna(row.get("admet_high_conf_in_domain_tox"))
+            else False
+        ):
+            base_admet *= 0.2
+        if (
+            bool(row.get("cad_phospholipidosis_risk", False))
+            if pd.notna(row.get("cad_phospholipidosis_risk"))
+            else False
+        ):
+            base_admet *= 0.8
+        if str(row.get("herg_risk_proxy") or "").lower() == "high":
+            base_admet *= 0.75
+        aadmet_list.append(round(base_admet, 4))
+
+        # Axis 3: Synthesis & procurement feasibility
+        proc = str(row.get("procurement_status") or "")
+        if proc == "In-Stock" or bool(row.get("in_stock_exact", False)):
+            syn = 1.0
+        elif proc == "Core-in-Stock" or bool(row.get("in_stock_core", False)):
+            syn = 0.85
+        elif str(row.get("retro_status") or "").lower() == "solved":
+            lls_score = (
+                _norm_clip(row.get("retro_best_lls"), 1.0, 8.0, invert=True) or 0.5
+            )
+            rt_rate = _norm_clip(row.get("retro_round_trip_pass_rate"), 0.0, 1.0) or 0.5
+            syn = 0.45 + 0.35 * (0.6 * lls_score + 0.4 * rt_rate)
+        else:
+            sa_s = _norm_clip(row.get("sa_score"), 1.5, 6.5, invert=True) or 0.4
+            syn = 0.2 + 0.45 * sa_s
+        cro_n = (
+            int(row.get("cro_red_flag_count") or 0)
+            if pd.notna(row.get("cro_red_flag_count"))
+            else 0
+        )
+        stock_mit = (
+            bool(row.get("stock_mitigates_complexity", False))
+            if pd.notna(row.get("stock_mitigates_complexity"))
+            else False
+        )
+        if cro_n > 0 and not stock_mit:
+            syn = max(0.05, syn - 0.12 * min(cro_n, 4))
+        asyn_list.append(round(syn, 4))
+
+        # Axis 4: MedChem cleanliness, modern motifs & property desirability
+        cmed: list[float] = []
+        for v in (
+            _norm_clip(row.get("qed"), 0.0, 1.0),
+            _norm_clip(row.get("cns_mpo"), 0.0, 6.0),
+            _norm_clip(row.get("composite_score"), 0.0, 1.0),
+        ):
+            if v is not None:
+                cmed.append(v)
+        alert_hits = (
+            int(row.get("eff_common_alert_hits") or 0)
+            if pd.notna(row.get("eff_common_alert_hits"))
+            else 0
+        )
+        clean = max(0.0, 1.0 - 0.15 * min(alert_hits, 6))
+        cmed.append(clean)
+        mm_n = (
+            int(row.get("modern_motif_count") or 0)
+            if pd.notna(row.get("modern_motif_count"))
+            else 0
+        )
+        if mm_n > 0:
+            cmed.append(min(1.0, 0.5 + 0.25 * mm_n))
+        amed_list.append(round(sum(cmed) / len(cmed), 4))
+
+    out["axis_3d_binding"] = a3d_list
+    out["axis_admet"] = aadmet_list
+    out["axis_synthesis"] = asyn_list
+    out["axis_medchem"] = amed_list
+    return out
+
+
+def _fast_nondominated_sort(points: list[tuple[float, ...]]) -> list[list[int]]:
+    """Partition indices into Pareto fronts (front 0 = non-dominated)."""
+    n = len(points)
+    dominates: list[list[int]] = [[] for _ in range(n)]
+    dom_count = [0] * n
+    fronts: list[list[int]] = [[]]
+    for p in range(n):
+        for q in range(n):
+            if p == q:
+                continue
+            ge_all = all(points[p][k] >= points[q][k] for k in range(len(points[p])))
+            gt_any = any(points[p][k] > points[q][k] for k in range(len(points[p])))
+            if ge_all and gt_any:
+                dominates[p].append(q)
+            elif all(
+                points[q][k] >= points[p][k] for k in range(len(points[p]))
+            ) and any(points[q][k] > points[p][k] for k in range(len(points[p]))):
+                dom_count[p] += 1
+        if dom_count[p] == 0:
+            fronts[0].append(p)
+    i = 0
+    while i < len(fronts) and fronts[i]:
+        next_front: list[int] = []
+        for p in fronts[i]:
+            for q in dominates[p]:
+                dom_count[q] -= 1
+                if dom_count[q] == 0:
+                    next_front.append(q)
+        i += 1
+        if next_front:
+            fronts.append(next_front)
+    return [f for f in fronts if f]
+
+
+def _crowding_distances(
+    front: list[int], points: list[tuple[float, ...]]
+) -> dict[int, float]:
+    dist = {idx: 0.0 for idx in front}
+    if len(front) <= 2:
+        for idx in front:
+            dist[idx] = 1e9
+        return dist
+    n_obj = len(points[front[0]])
+    for k in range(n_obj):
+        ordered = sorted(front, key=lambda idx: points[idx][k])
+        dist[ordered[0]] = 1e9
+        dist[ordered[-1]] = 1e9
+        span = points[ordered[-1]][k] - points[ordered[0]][k]
+        if span <= 1e-12:
+            continue
+        for pos in range(1, len(ordered) - 1):
+            if dist[ordered[pos]] < 1e8:
+                dist[ordered[pos]] += (
+                    points[ordered[pos + 1]][k] - points[ordered[pos - 1]][k]
+                ) / span
+    return dist
+
+
+def select_pareto_shortlist(
+    df: pd.DataFrame,
+    *,
+    n_select: int = 24,
+    max_per_scaffold: int = 2,
+    max_per_cluster: int = 2,
+    tanimoto_radius: float = 0.35,
+    ood_quota: float = 0.15,
+    only_survived: bool = True,
+) -> pd.DataFrame:
+    """Multi-objective Pareto-front shortlist with scaffold/cluster quotas and protected OOD novelty quota."""
+    pool = df.copy()
+    if only_survived and "survived" in pool.columns:
+        pool = pool[pool["survived"].astype(bool)].copy()
+    if pool.empty:
+        return pool
+    if (
+        "scaffold_cluster_id" not in pool.columns
+        or "tanimoto_cluster_id" not in pool.columns
+    ):
+        pool = assign_clusters_and_novelty(pool, tanimoto_radius=tanimoto_radius)
+
+    pool = compute_pareto_axes(pool).reset_index(drop=True)
+    points = [
+        (
+            float(row["axis_3d_binding"]),
+            float(row["axis_admet"]),
+            float(row["axis_synthesis"]),
+            float(row["axis_medchem"]),
+        )
+        for _, row in pool.iterrows()
+    ]
+    fronts = _fast_nondominated_sort(points)
+    front_rank: dict[int, int] = {}
+    crowd_map: dict[int, float] = {}
+    ordered_indices: list[int] = []
+    for f_idx, front in enumerate(fronts, start=1):
+        cd = _crowding_distances(front, points)
+        for idx in front:
+            front_rank[idx] = f_idx
+            crowd_map[idx] = cd[idx]
+        ordered_indices.extend(
+            sorted(front, key=lambda i: (cd[i], sum(points[i])), reverse=True)
+        )
+
+    pool["pareto_front"] = [
+        front_rank.get(i, len(fronts) + 1) for i in range(len(pool))
+    ]
+    pool["pareto_crowding"] = [
+        round(crowd_map.get(i, 0.0), 4) for i in range(len(pool))
+    ]
+
+    def _is_ood(row: pd.Series) -> bool:
+        zone = str(row.get("admet_ood_zone") or "").lower()
+        bucket = str(row.get("admet_policy_bucket") or "").lower()
+        return (
+            ("out" in zone)
+            or ("ood" in bucket)
+            or bool(
+                row.get("admet_abstain", False)
+                if pd.notna(row.get("admet_abstain"))
+                else False
+            )
+        )
+
+    ood_slots = (
+        int(round(n_select * max(0.0, min(0.5, ood_quota)))) if ood_quota > 0 else 0
+    )
+
+    selected_indices: list[int] = []
+    selected_slots_type: dict[int, str] = {}
+    scaf_counts: dict[str, int] = defaultdict(int)
+    clus_counts: dict[str, int] = defaultdict(int)
+
+    def _try_add(idx: int, slot_label: str) -> bool:
+        if idx in selected_slots_type:
+            return False
+        row = pool.loc[idx]
+        scaf = str(row.get("scaffold_cluster_id") or "ACYCLIC")
+        clus = str(row.get("tanimoto_cluster_id") or f"ROW_{idx}")
+        if max_per_scaffold > 0 and scaf_counts[scaf] >= max_per_scaffold:
+            return False
+        if max_per_cluster > 0 and clus_counts[clus] >= max_per_cluster:
+            return False
+        selected_indices.append(idx)
+        selected_slots_type[idx] = slot_label
+        scaf_counts[scaf] += 1
+        clus_counts[clus] += 1
+        return True
+
+    # 1. Fill protected OOD novelty quota with strong 3D + synthesis OOD chemotypes
+    if ood_slots > 0:
+        ood_candidates = [i for i in range(len(pool)) if _is_ood(pool.loc[i])]
+        ood_candidates.sort(
+            key=lambda i: (
+                float(pool.loc[i, "axis_3d_binding"])
+                + float(pool.loc[i, "axis_synthesis"]),
+                float(pool.loc[i, "axis_medchem"]),
+            ),
+            reverse=True,
+        )
+        added_ood = 0
+        for idx in ood_candidates:
+            if added_ood >= ood_slots:
+                break
+            if _try_add(idx, "ood_novelty_quota"):
+                added_ood += 1
+
+    # 2. Fill remaining slots along Pareto fronts with scaffold/cluster quotas
+    for idx in ordered_indices:
+        if len(selected_indices) >= n_select:
+            break
+        _try_add(idx, "pareto_front")
+
+    # Reorder so Pareto front 1 leads cleanly while keeping slot provenance
+    selected_indices.sort(key=lambda i: (pool.loc[i, "pareto_front"], -sum(points[i])))
+    selected = pool.loc[selected_indices].copy().reset_index(drop=True)
+    selected.insert(0, "selection_rank", range(1, len(selected) + 1))
+    selected["selection_slot"] = [selected_slots_type[i] for i in selected_indices]
+    return selected

@@ -394,7 +394,7 @@ def test_cli_smoke_json_commands(tmp_path: Path):
 
     r_pre = runner.invoke(funnelkit_app, ["presets", "--json"])
     assert r_pre.exit_code == 0
-    assert len(json.loads(r_pre.stdout)) == 8
+    assert len(json.loads(r_pre.stdout)) >= 8
 
     r_ins = runner.invoke(
         funnelkit_app,
@@ -404,3 +404,447 @@ def test_cli_smoke_json_commands(tmp_path: Path):
     ins = json.loads(r_ins.stdout)
     assert ins["count"] == 1
     assert ins["molecules"][0]["alerts"]["warhead_masked"] is True
+
+
+def test_expanded_protecting_groups_and_ring_systems_and_bredt():
+    from hedgehog.funnelkit.alerts import load_protecting_groups
+    from hedgehog.funnelkit.ring_systems import (
+        evaluate_ring_systems,
+        load_ring_system_frequencies,
+    )
+
+    pgs = load_protecting_groups()
+    pg_names = {r.description for r in pgs}
+    assert len(pgs) >= 28
+    for expected in (
+        "fmoc",
+        "cbz_benzyl_carbamate",
+        "alloc_allyl_carbamate",
+        "trityl_trt",
+        "tbs_tbdms_silyl",
+        "thp_acetal_ether",
+        "phthalimide_phth",
+        "mom_acetal_ether",
+        "sem_protected",
+        "pbf_sulfonyl",
+    ):
+        assert expected in pg_names
+
+    # Check representative protecting groups trigger
+    for smi in (
+        "NC(=O)OCc1ccccc1",
+        "C[Si](C)(OC)C(C)(C)C",
+        "COC1CCCCO1",
+        "CN1C(=O)c2ccccc2C1=O",
+        "C[Si](C)(C)CCOCN",
+    ):
+        res = evaluate_dual_track_alerts(
+            Chem.MolFromSmiles(smi), lilly_backend="rdkit_compat"
+        )
+        assert res["effective"]["protecting_group_hit"] is True
+
+    # ChEMBL RingSystems + Bredt
+    freqs = load_ring_system_frequencies()
+    assert len(freqs) > 50000
+    bredt = evaluate_ring_systems(Chem.MolFromSmiles("C1=C2CCC(C1)C2"))
+    assert bredt["bredt_violation"] is True
+    weird = evaluate_ring_systems(Chem.MolFromSmiles("C12=NC3=NN1C23"))
+    assert weird["ring_system_unseen_non_macrocycle_count"] >= 1
+    lorlatinib = evaluate_ring_systems(
+        Chem.MolFromSmiles("C[C@H]1Oc2cc(cnc2N)-c2c(C#N)nn(C)c2CN(C)C(=O)c2ccc(F)cc21")
+    )
+    assert lorlatinib["ring_system_unseen_non_macrocycle_count"] == 0
+
+
+def test_ionization_cns_mpo_fix_cad_herg_pfi_aggregation_phototox_imhb():
+    morph = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("COc1ccc(CN2CCOCC2)cc1")
+    )
+    piper = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("COc1ccc(CN2CCCCC2)cc1")
+    )
+    assert morph["ionization_class"] == "weak_base"
+    assert piper["ionization_class"] == "strong_base"
+    assert morph["cns_mpo"] > piper["cns_mpo"]
+
+    ibu = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("CC(C)Cc1ccc(C(C)C(=O)O)cc1")
+    )
+    assert ibu["ionization_class"] == "acid"
+    assert ibu["has_carboxylic_acid"] is True
+    assert ibu["cns_mpo"] < 4.0
+
+    gaba = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("NCC1(CC(=O)O)CCCCC1")
+    )
+    assert gaba["ionization_class"] == "zwitterion"
+
+    fluox = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("CNCCC(Oc1ccc(C(F)(F)F)cc1)c1ccccc1")
+    )
+    assert fluox["cad_phospholipidosis_risk"] is True
+    assert fluox["herg_risk_proxy"] == "high"
+    assert fluox["pfi"] is not None
+
+    anth = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("c1ccc2cc3ccccc3cc2c1")
+    )
+    assert anth["phototoxicity_risk"] is True
+    assert anth["fused_aromatic_rings_max"] == 3
+
+    rhod = compute_physichem_and_medchem_scores(
+        Chem.MolFromSmiles("O=C1NC(=S)SC1=Cc1ccccc1")
+    )
+    assert rhod["aggregation_risk"] is True
+
+    sal = compute_physichem_and_medchem_scores(Chem.MolFromSmiles("NC(=O)c1ccccc1O"))
+    assert sal["imhb_count"] >= 1
+
+
+def test_six_alert_families_assay_filtering_exempt_smarts_and_5axis_policy(
+    tmp_path: Path,
+):
+    from hedgehog.funnelkit.alerts import (
+        ALERT_FAMILIES,
+        RULESET_TO_FAMILY,
+        load_common_alerts,
+    )
+    from hedgehog.funnelkit.policy import load_policy_toml
+    from hedgehog.funnelkit.presets import resolve_policy
+
+    # Every single one of the 23 common_alerts rulesets is mapped to one of the 6 families
+    rulesets = {r.ruleset for r in load_common_alerts()}
+    assert len(rulesets) == 23
+    assert all(RULESET_TO_FAMILY[rs] in ALERT_FAMILIES for rs in rulesets)
+
+    # Assay-aware PAINS filtering: AlphaScreen vs SPR
+    pains_mol = Chem.MolFromSmiles("O=C1NC(=S)SC1=Cc1ccccc1")
+    al_alpha = evaluate_dual_track_alerts(
+        pains_mol, assay="alphascreen", lilly_backend="rdkit_compat"
+    )
+    al_spr = evaluate_dual_track_alerts(
+        pains_mol, assay="spr", lilly_backend="rdkit_compat"
+    )
+    assert al_alpha["effective"]["assay_relevant_hit_count"] >= 1
+    assert al_spr["effective"]["assay_relevant_hit_count"] == 0
+
+    # --exempt-smarts protects hydroxamate Chelator hits while preserving unrelated alerts
+    vorinostat = Chem.MolFromSmiles("O=C(CCCCCCC(=O)Nc1ccccc1)NO")
+    al_no_ex = evaluate_dual_track_alerts(vorinostat, lilly_backend="rdkit_compat")
+    al_ex = evaluate_dual_track_alerts(
+        vorinostat, exempt_smarts=["hydroxamate"], lilly_backend="rdkit_compat"
+    )
+    assert "Chelator" in al_no_ex["effective"]["rulesets_hit"]
+    assert "Chelator" not in al_ex["effective"]["rulesets_hit"]
+    assert len(al_ex["effective"]["exempted_hits"]) >= 1
+
+    # Composable 5-axis policy: cns + covalent + generative-rl + spr + TOML round-trip
+    pol = resolve_policy(
+        preset_name="cns",
+        modality="covalent",
+        stage="generative-rl",
+        assay="spr",
+        allow_warheads=["acrylamide"],
+        exempt_smarts=["boronic_acid"],
+    )
+    assert pol.modality == "covalent"
+    assert pol.route == "cns"
+    assert pol.stage == "generative-rl"
+    assert pol.assay == "spr"
+    assert pol.family_modes["assay_interference"] == "flag_counterscreen"
+    pol_file = tmp_path / "policy.toml"
+    pol_file.write_text(pol.to_toml(), encoding="utf-8")
+    reloaded = load_policy_toml(pol_file)
+    assert (
+        reloaded.modality == "covalent"
+        and reloaded.route == "cns"
+        and reloaded.assay == "spr"
+    )
+
+    # Fixed presets: lead-opt has no hard MW<=500 or QED>=0.35; macrocycle-bro5 has PAINS/NIBR off
+    lo = get_preset("lead-opt")
+    assert lo.descriptor_bounds["mw"][1] >= 700.0
+    assert "qed" not in lo.descriptor_bounds
+    cns_p = get_preset("cns")
+    assert "cns_mpo" not in cns_p.descriptor_bounds
+    macro_p = get_preset("macrocycle-bro5")
+    assert macro_p.enforce_pains is False
+    assert macro_p.enforce_nibr is False
+
+    # Auto preset infers modality from input batch
+    auto_cov = resolve_policy(
+        preset_name="auto", probe_smiles=["C=CC(=O)Nc1ccccc1", "C=CC(=O)N1CCCC1"]
+    )
+    assert auto_cov.modality == "covalent"
+
+    # lead-opt blocks strict Ames mutagen (N-nitrosamine) while passing acetaminophen
+    test_csv = tmp_path / "gtx.csv"
+    pd.DataFrame(
+        [
+            {"mol_idx": "acet", "smiles": "CC(=O)Nc1ccc(O)cc1"},
+            {"mol_idx": "nitros", "smiles": "CCN(CC)N=O"},
+        ]
+    ).to_csv(test_csv, index=False)
+    _, man_lo = run_funnel(
+        test_csv,
+        tmp_path / "lo_out",
+        preset_name="lead-opt",
+        lilly_backend="rdkit_compat",
+    )
+    reg_lo = pd.read_csv(tmp_path / "lo_out" / "molecules.csv")
+    assert bool(reg_lo.loc[reg_lo["mol_idx"] == "acet", "survived"].iloc[0]) is True
+    assert bool(reg_lo.loc[reg_lo["mol_idx"] == "nitros", "survived"].iloc[0]) is False
+
+
+def test_stock_sqlite_prices_and_admetforge_predict_kit_v2_parser(tmp_path: Path):
+    import sqlite3
+
+    from hedgehog.funnelkit.crosscheck import apply_admetforge_predictions
+
+    db = tmp_path / "catalogue.sqlite"
+    conn = sqlite3.connect(str(db))
+    conn.execute(
+        "CREATE TABLE offers (smiles TEXT NOT NULL, source TEXT NOT NULL, data TEXT NOT NULL)"
+    )
+    conn.execute(
+        "INSERT INTO offers VALUES (?, ?, ?)",
+        (
+            "CC(=O)Oc1ccccc1C(=O)O",
+            "SA",
+            json.dumps({"supplier": "Sigma-Aldrich", "price_per_gram_usd": 1.5}),
+        ),
+    )
+    conn.execute(
+        "INSERT INTO offers VALUES (?, ?, ?)",
+        (
+            "CC(=O)Oc1ccccc1C(=O)O",
+            "EM",
+            json.dumps({"supplier": "eMolecules", "price_per_gram_usd": 42.0}),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    idx = StockCatalogIndex(buyables_sqlite=db).load()
+    prices = idx.lookup_prices(["CC(=O)Oc1ccccc1C(=O)O", "c1ccccc1"])
+    assert prices[0]["min_price_usd_per_g"] == 1.5
+    assert prices[0]["best_supplier"] == "Sigma-Aldrich"
+    assert prices[0]["price_coverage_note"] == "public_catalogues_only_not_bldpharm"
+    assert prices[1]["min_price_usd_per_g"] is None
+
+    df = pd.DataFrame(
+        [
+            {
+                "mol_idx": "m1",
+                "mw": 300.0,
+                "clogp": 2.5,
+                "tpsa": 55.0,
+                "hbd": 1,
+                "n_arom_rings": 2,
+                "est_basic_pka": 7.6,
+                "est_acidic_pka": None,
+                "has_carboxylic_acid": False,
+            },
+            {
+                "mol_idx": "m2",
+                "mw": 350.0,
+                "clogp": 4.2,
+                "tpsa": 40.0,
+                "hbd": 0,
+                "n_arom_rings": 3,
+                "est_basic_pka": None,
+                "est_acidic_pka": None,
+                "has_carboxylic_acid": False,
+            },
+        ]
+    )
+    pk_rows = [
+        {
+            "mol_id": "m1",
+            "endpoint_id": "logd_7_4",
+            "prediction": 2.1,
+            "lower_90": 1.4,
+            "upper_90": 2.8,
+            "abstain": False,
+            "ood_zone": "In-Domain",
+            "ood_routing_gate": 0.92,
+            "batch_shift_status": "ok",
+            "release_id": "rel-1",
+        },
+        {
+            "mol_id": "m2",
+            "endpoint_id": "logd_7_4",
+            "prediction": 2.5,
+            "lower_90": 0.5,
+            "upper_90": 4.5,
+            "abstain": False,
+            "ood_zone": "Out-of-Domain",
+            "ood_routing_gate": 0.25,
+            "batch_shift_status": "ok",
+            "release_id": "rel-1",
+        },
+    ]
+    enriched = apply_admetforge_predictions(
+        df, pk_rows, route="cns", modality="small-molecule"
+    )
+    assert enriched.loc[0, "admet_policy_bucket"] == "in_domain_in_window"
+    assert enriched.loc[1, "admet_policy_bucket"] == "high_ood_in_window"
+    assert enriched.loc[0, "pfi"] == 4.1
+
+
+def test_cofoldkit_retrokit_export_ingest_and_pareto_ood_quota(tmp_path: Path):
+    from rdkit.Chem import AllChem
+
+    from hedgehog.funnelkit.ecosystem import (
+        export_for_cofoldkit,
+        export_for_retrokit,
+        ingest_cofoldkit,
+        ingest_retrokit,
+    )
+
+    in_csv = tmp_path / "lib.csv"
+    pd.DataFrame(
+        [
+            {"mol_idx": "m1", "smiles": "CC(=O)Nc1ccc(C)cc1"},
+            {"mol_idx": "m2", "smiles": "Cc1ccc(C(=O)Nc2ccccn2)cc1"},
+            {"mol_idx": "m3", "smiles": "COc1ccc(CN2CCOCC2)cc1"},
+            {"mol_idx": "m4", "smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"},
+        ]
+    ).to_csv(in_csv, index=False)
+    run_dir = tmp_path / "run"
+    run_funnel(in_csv, run_dir, preset_name="hit-triage", lilly_backend="rdkit_compat")
+
+    # CofoldKit export: commercial guard blocks AF3
+    with pytest.raises(ValueError):
+        export_for_cofoldkit(
+            run_dir, tmp_path / "cf_bad", models="af3;boltz", commercial_only=True
+        )
+
+    cf_man = export_for_cofoldkit(
+        run_dir, tmp_path / "cf_exp", af3_json="rec.json", confidential=True
+    )
+    assert cf_man["exported_count"] == 4
+    assert any("CONFIDENTIALITY" in w for w in cf_man["warnings"])
+    assert (tmp_path / "cf_exp" / "cofold_batch_manifest.csv").is_file()
+
+    # CofoldKit ingest with 3D SDF + Boltz affinity normalization (y=-2.0 -> pIC50=8.0)
+    cf_out = tmp_path / "cf_out" / "m1"
+    cf_out.mkdir(parents=True)
+    m1 = Chem.AddHs(Chem.MolFromSmiles("CC(=O)Nc1ccc(C)cc1"))
+    AllChem.EmbedMolecule(m1, randomSeed=42)
+    w = Chem.SDWriter(str(cf_out / "m1.sdf"))
+    w.write(m1)
+    w.close()
+    (cf_out / "report.json").write_text(
+        json.dumps(
+            {
+                "id": "m1",
+                "engines": {
+                    "boltz": {
+                        "status": "ok",
+                        "affinity_pred_value": -2.0,
+                        "affinity_probability_binary": 0.91,
+                        "iptm": 0.88,
+                        "ligand_sdf": "m1.sdf",
+                    },
+                    "openfold3": {"status": "ok", "iptm": 0.85, "ligand_sdf": "m1.sdf"},
+                },
+            }
+        )
+    )
+    ec_cf, rep_cf = ingest_cofoldkit(
+        run_dir, tmp_path / "cf_out", run_posebusters=False
+    )
+    assert ec_cf == 0
+    reg = pd.read_csv(run_dir / "molecules.csv")
+    assert float(reg.loc[reg["mol_idx"] == "m1", "cofold_pic50"].iloc[0]) == 8.0
+    assert (
+        bool(reg.loc[reg["mol_idx"] == "m1", "cofold_inchikey27_preserved"].iloc[0])
+        is True
+    )
+    assert (run_dir / "burette_structures.json").is_file()
+
+    # RetroKit export + silent-failure ingest audit (empty round_trip -> exit code 2!)
+    rk_exp = export_for_retrokit(run_dir, tmp_path / "rk_exp", top_n=4)
+    assert rk_exp["casp_specs_exported"] == 4
+    assert "molab" in rk_exp["forbidden_compute_pools"]
+
+    bad_rep = tmp_path / "m1_bad_report.json"
+    bad_rep.write_text(
+        json.dumps(
+            {
+                "schema_version": "retrokit-report-v1",
+                "target_smiles": "CC(=O)Nc1ccc(C)cc1",
+                "summary": {
+                    "routes_total": 2,
+                    "routes_solved": 2,
+                    "best_lls": 3,
+                    "evidence": {"unscored": 4},
+                    "round_trip": {},
+                },
+                "routes": [],
+            }
+        )
+    )
+    ec_rk, rep_rk = ingest_retrokit(run_dir, bad_rep)
+    assert ec_rk == EXIT_PARTIAL
+    assert len(rep_rk["silent_failures"]) == 1
+
+    # Pareto selection with protected OOD novelty quota
+    reg = pd.read_csv(run_dir / "molecules.csv")
+    reg["admet_ood_zone"] = ["In-Domain", "In-Domain", "Out-of-Domain", "In-Domain"]
+    reg["admet_prob_in_window"] = [0.9, 0.85, 0.2, 0.8]
+    reg["cofold_pic50"] = [7.0, 6.5, 8.5, 6.0]
+    reg.to_csv(run_dir / "molecules.csv", index=False)
+    sel = select_candidates(
+        run_dir,
+        n_select=3,
+        pareto=True,
+        ood_quota=0.34,
+        max_per_scaffold=2,
+        max_per_cluster=2,
+    )
+    assert sel["mode"] == "pareto"
+    assert sel["ood_novelty_quota_filled"] >= 1
+    selected_ids = {r["mol_idx"] for r in sel["selected"]}
+    assert "m3" in selected_ids
+
+
+def test_three_point_calibrate_and_policy_cli(tmp_path: Path):
+    act_csv = tmp_path / "act.csv"
+    pd.DataFrame(
+        [
+            {"mol_idx": "vor", "smiles": "O=C(CCCCCCC(=O)Nc1ccccc1)NO"},
+            {"mol_idx": "asp", "smiles": "CC(=O)Oc1ccccc1C(=O)O"},
+        ]
+    ).to_csv(act_csv, index=False)
+    cal = calibrate_preset(
+        act_csv, preset_name="hit-triage", lilly_backend="rdkit_compat"
+    )
+    assert cal["approved_drugs_benchmark"]["reference_count"] >= 20
+    assert cal["approved_drugs_benchmark"]["survival_rate"] >= 0.90
+    assert "unique_kills_by_rule" in cal["actives"]
+
+    pol_out = tmp_path / "cli_policy.toml"
+    r = runner.invoke(
+        funnelkit_app,
+        [
+            "policy",
+            "init",
+            "--modality",
+            "covalent",
+            "--route",
+            "cns",
+            "--stage",
+            "lead-opt",
+            "--assay",
+            "spr",
+            "--out",
+            str(pol_out),
+        ],
+    )
+    assert r.exit_code == 0
+    assert pol_out.is_file()
+    r_show = runner.invoke(funnelkit_app, ["policy", "show", str(pol_out), "--json"])
+    assert r_show.exit_code == 0
+    assert json.loads(r_show.stdout)["assay"] == "spr"

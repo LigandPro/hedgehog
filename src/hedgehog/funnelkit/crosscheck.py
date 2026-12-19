@@ -1,9 +1,10 @@
-"""Thin optional crosscheck adapters for ADMETForge, RetroKit, and PoseBusters/CofoldKit."""
+"""Thin optional crosscheck adapters for ADMETForge (predict-kit v2), RetroKit, and PoseBusters/CofoldKit."""
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -12,7 +13,31 @@ from typing import Any
 import pandas as pd
 from rdkit import Chem
 
+from hedgehog.funnelkit.medchem_scores import compute_cns_mpo
 from hedgehog.funnelkit.settings import FunnelKitSettings
+
+# Compact route/modality-specific endpoint panels & target windows for predict-kit v2.
+ADMET_PANELS_BY_ROUTE: dict[str, dict[str, tuple[float | None, float | None]]] = {
+    "oral": {
+        "logd_7_4": (0.0, 3.5),
+        "solubility_aqsoldb": (-5.0, None),
+        "clearance_microsome_hlm": (None, 50.0),
+        "herg": (None, 0.5),
+        "cyp3a4_inhibition": (None, 0.5),
+    },
+    "cns": {
+        "logd_7_4": (1.0, 3.5),
+        "bbb_martins": (0.5, None),
+        "pgp_broccatelli": (None, 0.5),
+        "clearance_microsome_hlm": (None, 40.0),
+        "herg": (None, 0.5),
+    },
+    "iv": {
+        "solubility_aqsoldb": (-4.5, None),
+        "herg": (None, 0.5),
+        "cyp3a4_inhibition": (None, 0.5),
+    },
+}
 
 
 def classify_ood_2x2(
@@ -23,20 +48,43 @@ def classify_ood_2x2(
     prob_in_window: float | None = None,
     ood_distance: float | None = None,
     ood_threshold: float = 0.65,
+    ood_zone: str | None = None,
+    abstain: bool = False,
+    batch_shift_status: str | None = None,
 ) -> dict[str, Any]:
     """Apply 2x2 calibrated point/probability + OOD policy without impossible interval-width hard gates."""
-    if point_prediction is None:
+    if batch_shift_status and str(batch_shift_status).lower() == "shifted":
         return {
             "in_window_point": None,
-            "ood_flag": None,
-            "policy_bucket": "missing_prediction",
+            "prob_in_window": round(float(prob_in_window), 4)
+            if prob_in_window is not None
+            else None,
+            "ood_flag": True,
+            "policy_bucket": "batch_shift_warning",
+            "recommendation": "escalate_fast_experimental_screen",
+        }
+    if abstain or point_prediction is None:
+        return {
+            "in_window_point": None,
+            "prob_in_window": None,
+            "ood_flag": True if abstain else None,
+            "policy_bucket": "abstain_ood" if abstain else "missing_prediction",
             "recommendation": "measure_experimentally",
         }
 
     in_low = window_low is None or point_prediction >= window_low
     in_high = window_high is None or point_prediction <= window_high
     in_window = bool(in_low and in_high)
-    is_ood = bool(ood_distance is not None and ood_distance >= ood_threshold)
+    if ood_zone is not None:
+        is_ood = str(ood_zone).strip().lower() in {
+            "out-of-domain",
+            "out_of_domain",
+            "ood",
+            "far",
+            "high",
+        }
+    else:
+        is_ood = bool(ood_distance is not None and ood_distance >= ood_threshold)
 
     if in_window and not is_ood:
         bucket, rec = "in_domain_in_window", "advance"
@@ -64,9 +112,9 @@ def estimate_prob_in_window(
     interval_high: float | None,
     window_low: float | None,
     window_high: float | None,
-    confidence: float = 0.80,
+    confidence: float = 0.90,
 ) -> float | None:
-    """Estimate calibrated probability-in-window from point prediction and conformal interval."""
+    """Estimate calibrated probability-in-window from point prediction and conformal interval (default 90%)."""
     if point is None:
         return None
     if (
@@ -87,21 +135,223 @@ def estimate_prob_in_window(
     return max(0.0, min(1.0, p_high - p_low))
 
 
+def _parse_predict_kit_rows(
+    rows: list[dict[str, Any]],
+    windows: dict[str, tuple[float | None, float | None]],
+) -> dict[str, dict[str, Any]]:
+    """Aggregate per-(molecule, endpoint) predict-kit v2 rows into per-molecule summaries."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for idx, row in enumerate(rows):
+        mol_id = str(row.get("mol_id") or row.get("mol_idx") or row.get("id") or idx)
+        grouped.setdefault(mol_id, []).append(row)
+
+    out: dict[str, dict[str, Any]] = {}
+    for mol_id, items in grouped.items():
+        probs: list[float] = []
+        ood_zones: list[str] = []
+        abstain_reasons: list[str] = []
+        shift_statuses: list[str] = []
+        gates: list[float] = []
+        releases: dict[str, str] = {}
+        logd_val: float | None = None
+        logd_lo: float | None = None
+        logd_hi: float | None = None
+        logd_zone: str | None = None
+        logd_abstain = False
+        any_abstain = False
+        any_in_domain_tox = False
+
+        for r in items:
+            ep = str(r.get("endpoint_id") or r.get("endpoint") or "").lower()
+            pred = r.get("prediction")
+            if pred is None and "logd74" in r:
+                pred = r.get("logd74")
+                ep = "logd_7_4"
+            lo90 = r.get("lower_90")
+            hi90 = r.get("upper_90")
+            abstain = bool(r.get("abstain", False))
+            zone = r.get("ood_zone")
+            gate = r.get("ood_routing_gate")
+            shift = r.get("batch_shift_status")
+            if r.get("release_id") and ep:
+                releases[ep] = str(r["release_id"])
+            if zone:
+                ood_zones.append(str(zone))
+            if gate is not None:
+                try:
+                    gates.append(float(gate))
+                except (TypeError, ValueError):
+                    pass
+            if shift:
+                shift_statuses.append(str(shift))
+            if abstain:
+                any_abstain = True
+                if r.get("abstention_reason"):
+                    abstain_reasons.append(f"{ep}:{r['abstention_reason']}")
+
+            win = windows.get(ep)
+            if pred is not None and not abstain:
+                try:
+                    pf = float(pred)
+                except (TypeError, ValueError):
+                    pf = None
+                if pf is not None:
+                    if "logd" in ep:
+                        logd_val = pf
+                        logd_lo = float(lo90) if lo90 is not None else None
+                        logd_hi = float(hi90) if hi90 is not None else None
+                        logd_zone = str(zone) if zone else None
+                        logd_abstain = abstain
+                    if win is not None:
+                        p_win = estimate_prob_in_window(
+                            pf,
+                            float(lo90) if lo90 is not None else None,
+                            float(hi90) if hi90 is not None else None,
+                            win[0],
+                            win[1],
+                            confidence=0.90,
+                        )
+                        if p_win is not None:
+                            probs.append(p_win)
+                    if (
+                        ep == "herg"
+                        and pf >= 0.7
+                        and str(zone or "").lower() in {"in-domain", "in_domain", ""}
+                    ):
+                        any_in_domain_tox = True
+
+        mean_prob = round(sum(probs) / len(probs), 4) if probs else None
+        shift_flag = (
+            "shifted"
+            if any(s.lower() == "shifted" for s in shift_statuses)
+            else (shift_statuses[0] if shift_statuses else None)
+        )
+        worst_zone = (
+            "Out-of-Domain"
+            if any("out" in z.lower() for z in ood_zones)
+            else (ood_zones[0] if ood_zones else None)
+        )
+        win_logd = windows.get("logd_7_4", (0.0, 3.5))
+        c2x2 = classify_ood_2x2(
+            point_prediction=logd_val if logd_val is not None else mean_prob,
+            window_low=win_logd[0] if logd_val is not None else 0.5,
+            window_high=win_logd[1] if logd_val is not None else 1.0,
+            prob_in_window=mean_prob,
+            ood_zone=logd_zone or worst_zone,
+            abstain=logd_abstain or (any_abstain and not probs),
+            batch_shift_status=shift_flag,
+        )
+        out[mol_id] = {
+            "admet_logd74": round(logd_val, 3) if logd_val is not None else None,
+            "admet_logd74_lower_90": round(logd_lo, 3) if logd_lo is not None else None,
+            "admet_logd74_upper_90": round(logd_hi, 3) if logd_hi is not None else None,
+            "admet_prob_in_window": mean_prob,
+            "admet_ood_zone": worst_zone,
+            "admet_ood_routing_gate": round(min(gates), 4) if gates else None,
+            "admet_abstain": any_abstain,
+            "admet_abstention_reason": "; ".join(sorted(set(abstain_reasons)))
+            if abstain_reasons
+            else None,
+            "admet_batch_shift_status": shift_flag,
+            "admet_high_conf_in_domain_tox": any_in_domain_tox,
+            "admet_policy_bucket": c2x2["policy_bucket"],
+            "admet_recommendation": c2x2["recommendation"],
+            "admet_releases": releases,
+        }
+    return out
+
+
+def apply_admetforge_predictions(
+    df: pd.DataFrame,
+    rows: list[dict[str, Any]],
+    *,
+    route: str = "oral",
+    modality: str = "small-molecule",
+    custom_windows: dict[str, tuple[float | None, float | None]] | None = None,
+) -> pd.DataFrame:
+    """Merge parsed predict-kit v2 rows into a FunnelKit registry DataFrame and refine CNS MPO / PFI."""
+    windows = dict(
+        custom_windows
+        or ADMET_PANELS_BY_ROUTE.get(route, ADMET_PANELS_BY_ROUTE["oral"])
+    )
+    pred_map = _parse_predict_kit_rows(rows, windows)
+    out = df.copy()
+    fields = (
+        "admet_logd74",
+        "admet_logd74_lower_90",
+        "admet_logd74_upper_90",
+        "admet_prob_in_window",
+        "admet_ood_zone",
+        "admet_ood_routing_gate",
+        "admet_abstain",
+        "admet_abstention_reason",
+        "admet_batch_shift_status",
+        "admet_high_conf_in_domain_tox",
+        "admet_policy_bucket",
+        "admet_recommendation",
+    )
+    for col in fields:
+        out[col] = (
+            out["mol_idx"].astype(str).map(lambda k, c=col: pred_map.get(k, {}).get(c))
+        )
+    out["admet_oral_advisory_only"] = modality in {
+        "macrocycle",
+        "protac",
+        "peptide",
+        "rlt-chelator",
+    }
+
+    # Refine CNS MPO and GSK PFI using real ADMETForge logD7.4 wherever available
+    if "admet_logd74" in out.columns and "n_arom_rings" in out.columns:
+        for idx, row in out.iterrows():
+            ld = row.get("admet_logd74")
+            if pd.notna(ld):
+                ld_f = float(ld)
+                if pd.notna(row.get("n_arom_rings")):
+                    out.at[idx, "pfi"] = round(ld_f + float(row["n_arom_rings"]), 3)
+                if all(pd.notna(row.get(k)) for k in ("mw", "clogp", "tpsa", "hbd")):
+                    out.at[idx, "cns_mpo"] = compute_cns_mpo(
+                        mw=float(row["mw"]),
+                        clogp=float(row["clogp"]),
+                        tpsa=float(row["tpsa"]),
+                        hbd=int(row["hbd"]),
+                        logd74=ld_f,
+                        est_basic_pka=float(row["est_basic_pka"])
+                        if pd.notna(row.get("est_basic_pka"))
+                        else None,
+                        est_acidic_pka=float(row["est_acidic_pka"])
+                        if pd.notna(row.get("est_acidic_pka"))
+                        else None,
+                        has_carboxylic_acid=bool(row.get("has_carboxylic_acid", False)),
+                    )
+    return out
+
+
 def run_admetforge_crosscheck(
     df: pd.DataFrame,
     settings: FunnelKitSettings,
     *,
     catalog_dir: Path | None = None,
+    route: str = "oral",
+    modality: str = "small-molecule",
+    commercial_only: bool = True,
+    endpoints: list[str] | None = None,
+    server_url: str | None = None,
+    source: str = "auto",
+    max_loaded_models: int = 1,
     timeout_s: int = 300,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Invoke ADMETForge panel-predict on surviving shortlist; soft-degrade cleanly if unavailable."""
-    exe = settings.resolve_executable("admetforge", "admetforge")
+    """Invoke ADMETForge predict-kit v2 on surviving shortlist; soft-degrade cleanly if unavailable."""
+    predict_kit_exe = settings.resolve_executable("predict_kit", "predict-kit")
+    legacy_exe = settings.resolve_executable("admetforge", "admetforge")
+    exe = predict_kit_exe or legacy_exe
     catalog = settings.resolve_admetforge_catalog(catalog_dir)
-    if not exe or not catalog:
+    eff_server = server_url or os.environ.get("ADMETFORGE_API_URL")
+    if not exe:
         return df, {
             "oracle": "admetforge",
             "status": "degraded",
-            "reason": f"ADMETForge unavailable (bin={exe}, catalog={catalog})",
+            "reason": "Neither predict-kit nor admetforge CLI found on host PATH or site config",
         }
 
     survived = df[df["survived"].astype(bool)] if "survived" in df.columns else df
@@ -112,26 +362,81 @@ def run_admetforge_crosscheck(
             "reason": "no_surviving_molecules",
         }
 
+    windows = ADMET_PANELS_BY_ROUTE.get(route, ADMET_PANELS_BY_ROUTE["oral"])
+    req_endpoints = list(endpoints) if endpoints else list(windows.keys())
+
+    # Strip metallated RLT chelator to free targeting vector to avoid has_rare_element abstention.
+    smiles_to_score: list[str] = []
+    vector_stripped_count = 0
+    for _, row in survived.iterrows():
+        smi = str(row.get("smiles_std") or row.get("smiles_raw") or "")
+        row_mod = str(row.get("modality") or modality).lower()
+        if row_mod in {"rlt_chelator", "rlt-chelator", "organometallic"} and smi:
+            from hedgehog.funnelkit.ecosystem import strip_rlt_chelator_to_vector
+
+            stripped, _note = strip_rlt_chelator_to_vector(smi)
+            if stripped and stripped != smi:
+                smi = stripped
+                vector_stripped_count += 1
+        smiles_to_score.append(smi)
+
     with tempfile.TemporaryDirectory(prefix="funnelkit_admet_") as tmpdir:
         in_csv = Path(tmpdir) / "candidates.csv"
-        out_json = Path(tmpdir) / "panel_preds.json"
-        payload_df = pd.DataFrame(
+        out_json = Path(tmpdir) / "predict_kit_out.json"
+        pd.DataFrame(
             {
-                "mol_idx": survived["mol_idx"].astype(str),
-                "smiles": survived["smiles_std"].fillna(survived.get("smiles_raw", "")),
+                "mol_idx": survived["mol_idx"].astype(str).tolist(),
+                "smiles": smiles_to_score,
             }
-        )
-        payload_df.to_csv(in_csv, index=False)
-        cmd = [
-            exe,
-            "panel-predict",
-            "--catalog",
-            str(catalog),
-            "--smiles-file",
-            str(in_csv),
-            "--output",
-            str(out_json),
-        ]
+        ).to_csv(in_csv, index=False)
+
+        if predict_kit_exe:
+            cmd = [
+                predict_kit_exe,
+                "run",
+                "--input",
+                str(in_csv),
+                "--smiles-col",
+                "smiles",
+                "--id-col",
+                "mol_idx",
+                "--source",
+                source,
+                "--max-loaded-models",
+                str(max(1, max_loaded_models)),
+                "--policy",
+                "advisory",
+                "--format",
+                "json",
+                "--output",
+                str(out_json),
+            ]
+            if commercial_only:
+                cmd.append("--commercial-only")
+            if catalog:
+                cmd.extend(["--catalog", str(catalog)])
+            if eff_server:
+                cmd.extend(["--server", str(eff_server)])
+            for ep in req_endpoints:
+                cmd.extend(["--endpoint", ep])
+        else:
+            if not catalog:
+                return df, {
+                    "oracle": "admetforge",
+                    "status": "degraded",
+                    "reason": "Legacy admetforge CLI requires --catalog / ADMETFORGE_CATALOG",
+                }
+            cmd = [
+                str(legacy_exe),
+                "panel-predict",
+                "--catalog",
+                str(catalog),
+                "--smiles-file",
+                str(in_csv),
+                "--output",
+                str(out_json),
+            ]
+
         try:
             proc = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout_s
@@ -140,51 +445,55 @@ def run_admetforge_crosscheck(
                 return df, {
                     "oracle": "admetforge",
                     "status": "degraded",
+                    "cli": exe,
                     "reason": (
                         proc.stderr or proc.stdout or f"exit_code={proc.returncode}"
                     ).strip()[:300],
                 }
             raw = json.loads(out_json.read_text(encoding="utf-8"))
-            rows = raw if isinstance(raw, list) else raw.get("predictions", [])
-            pred_map = {
-                str(r.get("mol_idx", r.get("id", i))): r for i, r in enumerate(rows)
-            }
-            out = df.copy()
-            out["admet_logd74"] = (
-                out["mol_idx"]
-                .astype(str)
-                .map(lambda k: pred_map.get(k, {}).get("logd74"))
+            rows = (
+                raw
+                if isinstance(raw, list)
+                else raw.get("predictions", raw.get("rows", []))
             )
-            out["admet_ood_distance"] = (
-                out["mol_idx"]
-                .astype(str)
-                .map(lambda k: pred_map.get(k, {}).get("ood_distance"))
+            out_df = apply_admetforge_predictions(
+                df, rows, route=route, modality=modality
             )
-            out["admet_policy_bucket"] = (
-                out["mol_idx"]
-                .astype(str)
-                .map(
-                    lambda k: (
-                        classify_ood_2x2(
-                            point_prediction=pred_map.get(k, {}).get("logd74"),
-                            window_low=0.0,
-                            window_high=3.5,
-                            ood_distance=pred_map.get(k, {}).get("ood_distance"),
-                        )["policy_bucket"]
-                        if k in pred_map
-                        else None
-                    )
-                )
+            n_ood = int(
+                (
+                    out_df["admet_ood_zone"].astype(str).str.lower().str.contains("out")
+                ).sum()
             )
-            return out, {
+            n_abstain = int(out_df["admet_abstain"].fillna(False).astype(bool).sum())
+            n_shift = int(
+                (
+                    out_df["admet_batch_shift_status"].astype(str).str.lower()
+                    == "shifted"
+                ).sum()
+            )
+            return out_df, {
                 "oracle": "admetforge",
                 "status": "ok",
-                "n_scored": len(pred_map),
+                "cli": exe,
+                "mode": "predict-kit-v2" if predict_kit_exe else "legacy-panel-predict",
+                "commercial_only": commercial_only,
+                "endpoints": req_endpoints,
+                "n_scored": len(
+                    {
+                        str(r.get("mol_id") or r.get("mol_idx") or r.get("id"))
+                        for r in rows
+                    }
+                ),
+                "n_out_of_domain": n_ood,
+                "n_abstained": n_abstain,
+                "n_batch_shifted": n_shift,
+                "rlt_vectors_stripped": vector_stripped_count,
             }
         except Exception as exc:
             return df, {
                 "oracle": "admetforge",
                 "status": "degraded",
+                "cli": exe,
                 "reason": str(exc)[:300],
             }
 
@@ -195,7 +504,7 @@ def run_retrokit_crosscheck(
     *,
     timeout_s: int = 300,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Verify RetroKit CLI availability and annotate shortlist; soft-degrade cleanly if unavailable."""
+    """Verify RetroKit CLI availability and report Tier-0/1/2 procurement breakdown; soft-degrade cleanly."""
     exe = settings.resolve_executable("retrokit", "retrokit")
     if not exe:
         return df, {
@@ -213,7 +522,18 @@ def run_retrokit_crosscheck(
                 "status": "degraded",
                 "reason": f"retrokit --help failed (exit={proc.returncode})",
             }
-        return df, {"oracle": "retrokit", "status": "ok", "cli": exe}
+        status_counts = (
+            df["procurement_status"].value_counts().to_dict()
+            if "procurement_status" in df.columns
+            else {}
+        )
+        return df, {
+            "oracle": "retrokit",
+            "status": "ok",
+            "cli": exe,
+            "procurement_breakdown": status_counts,
+            "note": "Use funnelkit export --for retrokit for Docker CASP on non-stock finalists, then funnelkit ingest --retrokit.",
+        }
     except Exception as exc:
         return df, {
             "oracle": "retrokit",
@@ -225,9 +545,10 @@ def run_retrokit_crosscheck(
 def run_posebusters_crosscheck(
     sdf_path: Path | None,
     *,
+    receptor_path: Path | None = None,
     reference_inchikey_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Audit 3D SDF poses with PoseBusters and verify graph/InChIKey preservation."""
+    """Audit 3D SDF poses with PoseBusters (dock mode if receptor provided) and verify 27-char InChIKey preservation."""
     if sdf_path is None or not sdf_path.is_file():
         return {
             "oracle": "posebusters",
@@ -242,40 +563,61 @@ def run_posebusters_crosscheck(
             continue
         name = mol.GetProp("_Name") if mol.HasProp("_Name") else f"pose_{idx + 1}"
         try:
-            ik14 = Chem.MolToInchiKey(Chem.RemoveHs(mol))[:14]
+            ik27 = Chem.MolToInchiKey(Chem.RemoveHs(mol))
+            ik14 = ik27[:14] if ik27 else None
         except Exception:
-            ik14 = None
+            ik27, ik14 = None, None
         expected = (reference_inchikey_map or {}).get(name)
         graph_ok = True if (not expected or not ik14) else (ik14 == expected[:14])
+        stereo_ok = (
+            True
+            if (not expected or not ik27 or len(expected) < 27)
+            else (ik27 == expected)
+        )
         graph_checks.append(
-            {"mol_idx": name, "pose_ik14": ik14, "graph_preserved": graph_ok}
+            {
+                "mol_idx": name,
+                "pose_ik27": ik27,
+                "pose_ik14": ik14,
+                "graph_preserved": graph_ok,
+                "inchikey27_preserved": stereo_ok,
+            }
         )
 
     pb_summary: dict[str, Any] | None = None
+    mode = "dock" if (receptor_path is not None and receptor_path.is_file()) else "mol"
     try:
         from posebusters import PoseBusters
 
-        buster = PoseBusters(config="mol")
-        res_df = buster.bust([str(sdf_path)])
+        buster = PoseBusters(config=mode)
+        if mode == "dock":
+            res_df = buster.bust([str(sdf_path)], None, str(receptor_path))
+        else:
+            res_df = buster.bust([str(sdf_path)])
         bool_cols = [c for c in res_df.columns if res_df[c].dtype == bool]
-        all_pass = (
-            int(res_df[bool_cols].all(axis=1).sum()) if bool_cols else len(res_df)
-        )
-        pb_summary = {"n_poses": len(res_df), "n_all_checks_passed": all_pass}
+        all_pass = int(res_df[bool_cols].all(axis=1).sum()) if bool_cols else 0
+        pb_summary = {
+            "mode": mode,
+            "n_poses": int(len(res_df)),
+            "n_all_pass": all_pass,
+            "pass_rate": round(all_pass / max(1, len(res_df)), 4),
+        }
     except Exception as exc:
         return {
             "oracle": "posebusters",
             "status": "degraded",
-            "reason": str(exc)[:300],
+            "reason": f"PoseBusters unavailable or failed: {str(exc)[:220]}",
             "graph_checks": graph_checks,
         }
 
+    n_graph_fail = sum(1 for g in graph_checks if not g["graph_preserved"])
+    n_stereo_fail = sum(1 for g in graph_checks if not g["inchikey27_preserved"])
     return {
         "oracle": "posebusters",
         "status": "ok",
         "posebusters": pb_summary,
+        "n_graph_checked": len(graph_checks),
+        "n_graph_failures": n_graph_fail,
+        "n_inchikey27_failures": n_stereo_fail,
         "graph_checks": graph_checks,
-        "graph_mismatch_count": sum(
-            1 for c in graph_checks if not c["graph_preserved"]
-        ),
     }

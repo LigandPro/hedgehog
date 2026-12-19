@@ -1,39 +1,53 @@
 ---
 name: funnelkit
-description: "Run modality-aware molecular filtering, Batch-0 calibration, single-molecule inspection, stock/CRO triage, and diverse shortlist selection via the FunnelKit CLI (built on HEDGEHOG)."
+description: "Run 5-axis modality-aware molecular filtering, Batch-0 3-point calibration, single-molecule inspection, stock/CRO pricing triage, CofoldKit/RetroKit/ADMETForge coupling, and Pareto shortlist selection via the FunnelKit CLI (built on HEDGEHOG)."
 ---
 
-# FunnelKit Operational Guide
+# FunnelKit — Agent-Ready Molecular Filtering & Ecosystem Triage
 
-FunnelKit (`funnelkit` CLI inside `LigandPro/hedgehog`) is the deterministic, agent-ready front end for HEDGEHOG structural filtering, physicochemical triage, stock/CRO checks, and diverse compound selection.
+FunnelKit is the unified agent CLI inside `LigandPro/hedgehog` (`funnelkit` alongside `hedgehog` / `hedge`).
 
-## Quick Command Reference
+## 5-Axis Composable Policy Model
+
+Instead of rigid monolithic presets, compose five orthogonal axes via CLI flags or a declarative `policy.toml`:
+1. **Invariants (always hard):** sanitization, valence, no radicals, allowed elements, stereo-canonical dedup, metal-complex charge conservation, and Bredt bridgehead double-bond checks.
+2. **Modality x Route:** `--modality {auto,fragment,small-molecule,covalent,macrocycle,protac,peptide,rlt-chelator}` x `--route {oral,cns,iv,topical,inhaled,chemical-probe}`. Hard gates enforce physical/compartment limits (e.g. `HBD<=3`, `TPSA<=115` for passive CNS); `MW`, `QED`, `PFI`, `CNS MPO`, and `IMHB` stay in ranking and Pareto selection.
+3. **Six Separated Alert Families** (`hard_reject | soft_penalize | flag_counterscreen | off`): `chemical_instability` (30 protecting groups, MolGraph, ChEMBL 55k `RingSystems`, Bredt), `assay_interference` (PAINS, AlphaScreen, Luciferase, Frequent-Hitter, Chelator, Aggregation — filtered by `--assay`), `direct_electrophile` (single-warhead masking via `--allow-warhead`), `bioactivation_genotox` (strict Ames mutagens vs reactive metabolites), `developability_risk` (ionization/pKa, CAD phospholipidosis, hERG proxy, GSK `PFI`, phototoxicity, CNS acid), and `synthesis_cro` (DSC energetics, 1,2,3-oxadiazole, aryl-TMS, atropisomerism, SFC load, stock pricing).
+4. **Stage x Assay:** `--stage {generative-rl,virtual-screen,hts-hit-triage,hit-to-lead,lead-opt}` x `--assay {unknown,biochemical,alphascreen,fluorescence,luciferase,spr,dsf,nmr,cell,xray}`. Use `--exempt-smarts <name_or_smarts>` (e.g. `hydroxamate`, `boronic_acid`, `phthalimide`) to protect intentional target pharmacophores by atom overlap.
+5. **MedChem Ranking & Pareto:** `LLE`, `LE`, `PFI`, `CNS MPO`, `Fsp3`, `modern-medchem`, ADMETForge, CofoldKit, and RetroKit live in ranking, Pareto fronts, and MMP pairs.
+
+## Core Commands
 
 ```bash
-# 1. Verify runtime, Lilly backend, stock indexes, and ecosystem tools
+# 1. Environment, ChEMBL RingSystems, stocks, and Kit CLIs
 funnelkit doctor --json
 
-# 2. List modality and stage presets
-funnelkit presets
+# 2. Synthesize transparent 5-axis policy.toml
+funnelkit policy init --modality covalent --route cns --stage lead-opt --assay spr \
+  --allow-warhead acrylamide --exempt-smarts boronic_acid --out policy.toml
 
-# 3. Zero-folder instant inspection (SMILES or SDF/CSV)
-funnelkit inspect "C=CC(=O)Nc1ccccc1" --allow-warhead acrylamide --json
+# 3. Instant single-molecule / file inspection (no output folders)
+funnelkit inspect "CC(=O)Oc1ccccc1C(=O)O" --json
 
-# 4. Batch-0 calibration on project actives + negative controls BEFORE full filtering
-funnelkit calibrate --actives actives.csv --decoys decoys.csv --preset hit-triage --json
+# 4. 3-point Batch-0 calibration (actives + atom indices, decoys, built-in FDA drug FPR, unique_kills_by_rule)
+funnelkit calibrate --actives actives.csv --decoys decoys.csv --policy policy.toml --out cal/ --json
 
-# 5. Deterministic full run (no hidden 10k subsampling, exact --out directory)
-funnelkit run --mols candidates.csv --out results/triage --preset hit-triage --reference-actives actives.csv --json
+# 5. Full deterministic run (default --preset auto infers batch modality; exact --out, honest denominator)
+funnelkit run --mols library.csv --out run_01/ --policy policy.toml --crosscheck admetforge --json
 
-# 6. Diverse shortlist with Murcko scaffold and Tanimoto sphere quotas + MMP pairs + SDF export
-funnelkit select results/triage --n 24 --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist --json
+# 6. Ecosystem coupling: CofoldKit & RetroKit export -> run on cluster/Fleet -> ingest with QC/audit
+funnelkit export run_01/ --for cofoldkit --af3-json receptor.json --out cf_jobs/ --confidential --json
+funnelkit ingest run_01/ --cofoldkit cf_out/ --json
+funnelkit export run_01/ --for retrokit --top-n 20 --out rk_jobs/ --json
+funnelkit ingest run_01/ --retrokit rk_reports/ --json
+
+# 7. Diverse Pareto shortlist with protected OOD novelty quota & MMP pairs
+funnelkit select run_01/ --n 24 --pareto --ood-quota 0.15 --max-per-scaffold 2 --max-per-cluster 2 --out shortlist/ --json
 ```
 
-## Core Contracts
-
-- **Deterministic paths & denominators:** `--out <dir>` writes strictly to `<dir>` (never auto-numbered), processes all rows unless `--sample-size` is explicitly given, and retains empty/invalid SMILES in `molecules.csv` and `manifest.json`.
-- **Exit codes:** `0` = full success; `2` = partial success (optional `--crosscheck` oracle degraded cleanly and recorded in `manifest.json`); `1` = input, schema, or infrastructure error.
-- **Modality-aware presets:** `hit-triage`, `lead-opt`, `fragment-ro3`, `covalent`, `macrocycle-bro5`, `peptide-rlt`, `cns`, `gen-audit`. Never apply small-molecule Ro5/PAINS/Lilly blind deletions to peptides, macrocycles, RLT chelators, or intentional covalent series.
-- **Single-warhead masking:** `--allow-warhead <name|SMARTS>` neutralizes strictly one matched target warhead occurrence during alert evaluation so the intended electrophile passes while any second extraneous electrophile or PAINS core is still caught.
-- **OOD 2x2 policy:** `--crosscheck admetforge` never uses conformal-interval-width hard deletion; it reports point prediction, calibrated probability-in-window, and OOD escalation flags.
-- **Site config discovery:** `funnelkit.toml` is auto-discovered from `/etc/funnelkit/`, `/mnt/ligandpro/shared_storage/funnelkit/`, `/mnt/ligandpro/funnelkit/`, `~/.config/funnelkit/`, `$FUNNELKIT_CONFIG`, or `--site-config`.
+## Exit Codes & Safety Contracts
+- `0`: full success.
+- `2`: partial/degraded result (missing optional oracle, failed CofoldKit engine, or RetroKit silent failure such as empty `round_trip` or all-`unscored` `evidence`).
+- `1`: hard input, policy, or environment error.
+- Commercial mode blocks AlphaFold 3 in CofoldKit export (`-bop` default) and passes `--commercial-only` to ADMETForge `predict-kit`.
+- RetroKit export blocks `molab`/`colab`/`kaggle` pools, bypasses peptides to SPPS, and strips commercial RLT chelators to their organic targeting vector.
