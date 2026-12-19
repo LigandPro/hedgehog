@@ -189,7 +189,11 @@ def test_fda_drugs_genotox_exempt_smarts_and_covalent_warheads(tmp_path: Path):
             "O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1",
             {"preset_name": "lead-opt"},
         ),
-        ("vorinostat", "O=C(CCCCCCC(=O)Nc1ccccc1)NO", {"preset_name": "auto"}),
+        (
+            "vorinostat",
+            "O=C(CCCCCCC(=O)Nc1ccccc1)NO",
+            {"preset_name": "auto", "exempt_smarts": ["hydroxamate"]},
+        ),
         (
             "tofacitinib",
             "C[C@@H]1CCN(C(=O)CC#N)C[C@@H]1N(C)c1ncnc2[nH]ccc12",
@@ -245,6 +249,12 @@ def test_fda_drugs_genotox_exempt_smarts_and_covalent_warheads(tmp_path: Path):
         row = _run_one(name, smi, **kw)
         assert bool(row["survived"]) is True, f"{name} failed: {row['failed_rules']}"
 
+    assert (
+        detect_modality(
+            Chem.MolFromSmiles("O=C(CCCCCCC(=O)Nc1ccccc1)NO")
+        ).primary_modality
+        == "small_molecule"
+    )
     # Non-covalent tofacitinib must stay small_molecule
     assert (
         detect_modality(
