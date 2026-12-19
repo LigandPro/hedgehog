@@ -906,7 +906,11 @@ def _evaluate_single_pass(
             pass
 
     effective_lilly_backend = resolve_lilly_backend(lilly_backend)
-    if effective_lilly_backend == "native" and not exempt_atoms:
+    if (
+        effective_lilly_backend == "native"
+        and not exempt_atoms
+        and mol.GetNumHeavyAtoms() <= 45
+    ):
         try:
             from medchem.structural.lilly_demerits import LillyDemeritsFilters
 
