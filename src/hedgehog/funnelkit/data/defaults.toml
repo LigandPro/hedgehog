@@ -1,0 +1,29 @@
+# Default packaged site configuration for FunnelKit.
+# Layered overrides are read from:
+#   1. /etc/funnelkit/funnelkit.toml
+#   2. /mnt/ligandpro/shared_storage/funnelkit/funnelkit.toml
+#   3. /mnt/ligandpro/funnelkit/funnelkit.toml
+#   4. ~/.config/funnelkit/funnelkit.toml
+#   5. $FUNNELKIT_CONFIG or --site-config
+
+[paths]
+stock_dir = "/mnt/ligandpro/shared_storage/retrokit-releases/2026-12-12/stocks"
+buyables_sqlite = "/mnt/ligandpro/shared_storage/retrokit-releases/2026-12-12/buyables/catalogue.sqlite"
+admetforge_catalog = "/mnt/ligandpro/shared_storage/admetforge/catalogs"
+fleet_bin_dir = "/mnt/ligandpro/fleet-bin"
+
+[tools]
+admetforge_bin = "admetforge"
+retrokit_bin = "retrokit"
+cofoldkit_bin = "cofoldkit"
+burette_bin = "burette"
+gnina_bin = "gnina"
+smina_bin = "smina"
+
+[defaults]
+preset = "hit-triage"
+lilly_backend = "auto"
+n_jobs = 4
+tanimoto_radius = 0.35
+max_per_scaffold = 2
+max_per_cluster = 2

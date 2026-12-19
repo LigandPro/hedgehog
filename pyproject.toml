@@ -23,6 +23,7 @@ dependencies = [
     "prolif>=2.1.0",
     "xgboost>=2",
     "posecheck-fast>=0.1.6 ; python_full_version >= '3.11'",
+    "tomli>=2.0.1 ; python_version < '3.11'",
 ]
 
 [build-system]
@@ -47,6 +48,7 @@ docking-gpu = [
 ]
 
 [project.scripts]
+funnelkit = "hedgehog.funnelkit.cli:app"
 hedgehog = "hedgehog.main:app"
 hedge = "hedgehog.main:app"
 hedgehog-shepherd-worker = "hedgehog.workers.shepherd_worker:main"

@@ -359,3 +359,25 @@ Prints the current HEDGEHOG version and project tagline.
 ```bash
 uv run hedgehog version
 ```
+
+## `funnelkit` (Agent-Ready Modality-Aware CLI)
+
+FunnelKit is the agent-oriented CLI bundled alongside `hedgehog` and `hedge`. It provides deterministic output directories, honest denominators (preserving empty and invalid input rows), cross-platform Lilly scoring, modality autodetection, single-warhead alert masking, modern-medchem motif telemetry, InChIKey stock triage, CRO red flags, and quota-based diverse selection.
+
+| Command | Purpose |
+|---------|---------|
+| `funnelkit doctor` | Inspect environment, cross-platform rules, stock catalogues, site config (`funnelkit.toml`), and neighboring Kit CLIs |
+| `funnelkit presets` | List and inspect modality/stage presets (`hit-triage`, `lead-opt`, `fragment-ro3`, `covalent`, `macrocycle-bro5`, `peptide-rlt`, `cns`, `gen-audit`) |
+| `funnelkit inspect` | Instant zero-folder inspection of SMILES or molecule files with atom-indexed alerts, stock hits, and CRO red flags |
+| `funnelkit calibrate` | Batch-0 calibration on known actives and optional decoys, reporting retention, enrichment, and rules cutting actives |
+| `funnelkit run` | Deterministic pipeline run writing `molecules.csv`, `survived.csv`, `rejected.csv`, and `manifest.json` with exit codes `0` (ok), `2` (partial/degraded oracle), `1` (error) |
+| `funnelkit select` | Diverse top-N shortlist with Murcko scaffold and Tanimoto sphere quotas, single-cut MMP pairs, and SDF export |
+
+```bash
+uv run funnelkit doctor --json
+uv run funnelkit presets
+uv run funnelkit inspect "C=CC(=O)Nc1ccccc1" --allow-warhead acrylamide --json
+uv run funnelkit calibrate --actives actives.csv --decoys decoys.csv --preset hit-triage
+uv run funnelkit run --mols candidates.csv --out results/triage --preset hit-triage
+uv run funnelkit select results/triage --n 24 --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist
+```

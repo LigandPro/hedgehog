@@ -1,0 +1,537 @@
+{
+  "version": "broad-v1",
+  "status": "working_taxonomy_not_validated_modernity",
+  "motifs": [
+    {
+      "id": "bcp",
+      "label": "Bcp",
+      "family": "bcp",
+      "role": "design",
+      "smarts": "C12CC(C1)C2",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "bch",
+      "label": "Bch",
+      "family": "bch",
+      "role": "design",
+      "smarts": "C1CC2CC1C2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "bicyclo311",
+      "label": "Bicyclo311",
+      "family": "bicyclo311",
+      "role": "design",
+      "smarts": "C1CC2CC(C1)C2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "housane",
+      "label": "Housane",
+      "family": "housane",
+      "role": "design",
+      "smarts": "C1CC2CC12",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "cubane",
+      "label": "Cubane",
+      "family": "cubane",
+      "role": "design",
+      "smarts": "C12C3C4C1C1C2C3C41",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "spiropentane",
+      "label": "Spiropentane",
+      "family": "spiropentane",
+      "role": "design",
+      "smarts": "C1CC12CC2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "spiro33",
+      "label": "Spiro33",
+      "family": "carbospiro",
+      "role": "design",
+      "smarts": "C1CC2(C1)CCC2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "spiro34",
+      "label": "Spiro34",
+      "family": "carbospiro",
+      "role": "design",
+      "smarts": "C1CCC12CCC2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "oxetane",
+      "label": "Oxetane",
+      "family": "oxetane",
+      "role": "design",
+      "smarts": "C1COC1",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "fluorooxetane",
+      "label": "Fluorooxetane",
+      "family": "oxetane",
+      "role": "design",
+      "smarts": "[F]C1COC1",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "azetidine",
+      "label": "Azetidine",
+      "family": "azetidine",
+      "role": "design",
+      "smarts": "C1CNC1",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "azetidine_amide",
+      "label": "Azetidine Amide",
+      "family": "azetidine",
+      "role": "design",
+      "smarts": "[#6][CX3](=O)N1CCC1",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "diazaspiro_3_5",
+      "label": "Diazaspiro 3 5",
+      "family": "azetidine",
+      "role": "design",
+      "smarts": "N1CCC2(CC1)CNC2",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "spiro_morpholine",
+      "label": "Spiro Morpholine",
+      "family": "azetidine",
+      "role": "design",
+      "smarts": "O1CC2(C1)CNC2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "oxa_bch",
+      "label": "Oxa Bch",
+      "family": "bridged_ethers",
+      "role": "design",
+      "smarts": "C1OC2CC1C2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "oxa_bco",
+      "label": "Oxa Bco",
+      "family": "bridged_ethers",
+      "role": "design",
+      "smarts": "C1CC2CCC1CO2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "aza_bch",
+      "label": "Aza Bch",
+      "family": "bridged_amines",
+      "role": "design",
+      "smarts": "C1NC2CC1C2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "bridged_piperazine",
+      "label": "Bridged Piperazine",
+      "family": "bridged_diamines",
+      "role": "design",
+      "smarts": "C1NC2CNC1C2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "pyrrolizidine",
+      "label": "Pyrrolizidine",
+      "family": "fused_amines",
+      "role": "design",
+      "smarts": "C1CCN2CCCC12",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "sulfoximine",
+      "label": "Sulfoximine",
+      "family": "sulfoximine",
+      "role": "design",
+      "smarts": "[SX4](=O)(=[NX1,NX2,NX3])([#6])[#6]",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "thietane_dioxide",
+      "label": "Thietane Dioxide",
+      "family": "thietane_dioxide",
+      "role": "design",
+      "smarts": "O=S1(=O)CCC1",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "cyclic_sulfonamide",
+      "label": "Cyclic Sulfonamide",
+      "family": "cyclic_sulfonamide",
+      "role": "design",
+      "smarts": "[S;R](=O)(=O)@[N;R]",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "phosphine_oxide",
+      "label": "Phosphine Oxide",
+      "family": "phosphine_oxide",
+      "role": "design",
+      "smarts": "[PX4](=O)([#6])([#6])[#6]",
+      "reward_eligible": true,
+      "evidence_tier": "multi_source_recent"
+    },
+    {
+      "id": "benzoxaborole",
+      "label": "Benzoxaborole",
+      "family": "benzoxaborole",
+      "role": "design",
+      "smarts": "B1OCc2ccccc21",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "silacycle5",
+      "label": "Silacycle5",
+      "family": "silacycles",
+      "role": "design",
+      "smarts": "[Si]1CCCC1",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "silacycle6",
+      "label": "Silacycle6",
+      "family": "silacycles",
+      "role": "design",
+      "smarts": "[Si]1CCCCC1",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "deuterated_carbon",
+      "label": "Deuterated Carbon",
+      "family": "deuteration",
+      "role": "design",
+      "smarts": "[2H][#6]",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "scf3",
+      "label": "Scf3",
+      "family": "scf3",
+      "role": "design",
+      "smarts": "[#6]SC(F)(F)F",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "sf5",
+      "label": "Sf5",
+      "family": "sf5",
+      "role": "design",
+      "smarts": "[#6]S(F)(F)(F)(F)F",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "difluoromethoxy",
+      "label": "Difluoromethoxy",
+      "family": "fluoroethers",
+      "role": "design",
+      "smarts": "[#6]O[CH](F)F",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "trifluoromethoxy",
+      "label": "Trifluoromethoxy",
+      "family": "fluoroethers",
+      "role": "design",
+      "smarts": "[#6]OC(F)(F)F",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "chlorodifluoromethoxy",
+      "label": "Chlorodifluoromethoxy",
+      "family": "fluoroethers",
+      "role": "design",
+      "smarts": "[#6]OC(F)(F)Cl",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "gem_difluorocyclobutane",
+      "label": "Gem Difluorocyclobutane",
+      "family": "fluorocarbocycles",
+      "role": "design",
+      "smarts": "[!#1]C1C(F)(F)CC1",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "trifluoroisopropyl",
+      "label": "Trifluoroisopropyl",
+      "family": "fluoroalkyl",
+      "role": "design",
+      "smarts": "[#6][CH]([CH3])C(F)(F)F",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "fluoro_tertbutyl",
+      "label": "Fluoro Tertbutyl",
+      "family": "fluoroalkyl",
+      "role": "design",
+      "smarts": "[#6]C([CH3])([CH3])[CH2]F",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "difluorobenzodioxole",
+      "label": "Difluorobenzodioxole",
+      "family": "difluorobenzodioxole",
+      "role": "design",
+      "smarts": "c1ccc2c(c1)OC(F)(F)O2",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "aminopyridinone",
+      "label": "Aminopyridinone",
+      "family": "aminopyridinone",
+      "role": "design",
+      "smarts": "[nH0,nH1]1cccc(N)c1=O",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "triazolopyridine",
+      "label": "Triazolopyridine",
+      "family": "triazolopyridine",
+      "role": "design",
+      "smarts": "c1ccn2ncnc2c1",
+      "reward_eligible": true,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "sulfonyl_fluoride",
+      "label": "Sulfonyl Fluoride",
+      "family": "covalent",
+      "role": "context_only",
+      "smarts": "[#6]S(=O)(=O)F",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "fluorosulfate",
+      "label": "Fluorosulfate",
+      "family": "covalent",
+      "role": "context_only",
+      "smarts": "[#6]OS(=O)(=O)F",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "alpha_fluoroketone",
+      "label": "Alpha Fluoroketone",
+      "family": "covalent",
+      "role": "context_only",
+      "smarts": "[#6]C(=O)[CH2]F",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "aminonitrile",
+      "label": "Aminonitrile",
+      "family": "covalent",
+      "role": "context_only",
+      "smarts": "[NX3][CX4]C#N",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "bicyclobutane",
+      "label": "Bicyclobutane",
+      "family": "strained_reactive",
+      "role": "context_only",
+      "smarts": "C1C2CC12",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "diazirine",
+      "label": "Diazirine",
+      "family": "photolabel",
+      "role": "context_only",
+      "smarts": "C1N=N1",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "organic_azide",
+      "label": "Organic Azide",
+      "family": "labeling",
+      "role": "context_only",
+      "smarts": "[#6]N=[N+]=[N-]",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "terminal_alkyne",
+      "label": "Terminal Alkyne",
+      "family": "labeling",
+      "role": "context_only",
+      "smarts": "[#6]C#[CH]",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "glutarimide",
+      "label": "Glutarimide",
+      "family": "degrader_fragment",
+      "role": "context_only",
+      "smarts": "O=C1CCCC(=O)N1",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "hydroxyproline",
+      "label": "Hydroxyproline",
+      "family": "degrader_fragment",
+      "role": "context_only",
+      "smarts": "N1CC(O)CC1C(=O)",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "n_methyl_amino_acid",
+      "label": "N Methyl Amino Acid",
+      "family": "peptide",
+      "role": "context_only",
+      "smarts": "[CH3][NX3][CX4]C(=O)[O;H1,-1]",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "alpha_methyl_amino_acid",
+      "label": "Alpha Methyl Amino Acid",
+      "family": "peptide",
+      "role": "context_only",
+      "smarts": "[NX3]C([CH3])([#6])C(=O)[O;H1,-1]",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "fmoc",
+      "label": "Fmoc",
+      "family": "protection",
+      "role": "exclude",
+      "smarts": "O=C(OCC1c2ccccc2-c2ccccc21)N",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "boc",
+      "label": "Boc",
+      "family": "protection",
+      "role": "exclude",
+      "smarts": "CC(C)(C)OC(=O)N",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "cbz",
+      "label": "Cbz",
+      "family": "protection",
+      "role": "exclude",
+      "smarts": "O=C(OCc1ccccc1)N",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "boronate_ester",
+      "label": "Boronate Ester",
+      "family": "reagent",
+      "role": "exclude",
+      "smarts": "[#6]B1OCCO1",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "organotin",
+      "label": "Organotin",
+      "family": "reagent",
+      "role": "exclude",
+      "smarts": "[#6][Sn]",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "acyl_chloride",
+      "label": "Acyl Chloride",
+      "family": "reagent",
+      "role": "exclude",
+      "smarts": "C(=O)Cl",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "sulfonyl_chloride",
+      "label": "Sulfonyl Chloride",
+      "family": "reagent",
+      "role": "exclude",
+      "smarts": "S(=O)(=O)Cl",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "isocyanate",
+      "label": "Isocyanate",
+      "family": "reagent",
+      "role": "exclude",
+      "smarts": "N=C=O",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    },
+    {
+      "id": "nitrosamine",
+      "label": "Nitrosamine",
+      "family": "alert",
+      "role": "exclude",
+      "smarts": "[NX3]N=O",
+      "reward_eligible": false,
+      "evidence_tier": "catalog_supported"
+    }
+  ]
+}
