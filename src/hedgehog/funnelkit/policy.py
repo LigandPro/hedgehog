@@ -271,9 +271,9 @@ def _envelope_for_modality_and_route(
         }
     elif modality in {"macrocycle", "protac"}:
         bounds = {
-            "mw": (350.0, 1250.0),
-            "clogp": (-3.0, 8.0),
-            "tpsa": (30.0, 260.0),
+            "mw": (350.0, 1350.0),
+            "clogp": (-3.0, 9.0),
+            "tpsa": (30.0, 320.0),
             "hbd": (0.0, 8.0),
             "hba": (2.0, 22.0),
             "rotb": (0.0, 25.0),
@@ -288,13 +288,13 @@ def _envelope_for_modality_and_route(
     else:
         # Generous modern drug-space physical envelope (no brittle MW<=500 or QED>=0.35 cuts).
         bounds = {
-            "mw": (120.0, 750.0),
-            "clogp": (-2.5, 6.5),
+            "mw": (120.0, 950.0),
+            "clogp": (-2.5, 8.5),
             "tpsa": (0.0, 200.0),
             "hbd": (0.0, 5.0),
             "hba": (0.0, 14.0),
             "rotb": (0.0, 14.0),
-            "n_heavy_atoms": (8.0, 55.0),
+            "n_heavy_atoms": (8.0, 70.0),
         }
 
     if route == "cns" and modality in {"small-molecule", "covalent", "fragment"}:
@@ -515,11 +515,20 @@ def build_policy(
     if mod == "covalent" and not warheads:
         warheads = (
             "acrylamide",
+            "methacrylamide",
+            "propiolamide",
             "chloroacetamide",
+            "bromoacetamide",
             "vinyl_sulfone",
-            "nitrile",
+            "vinyl_sulfonamide",
             "sulfonyl_fluoride",
+            "alpha_ketoamide",
+            "beta_lactam",
+            "boronic_acid",
             "epoxide",
+            "nitrile_peptidomimetic",
+            "cyanamide",
+            "nitrile",
         )
     exempts = tuple(e.strip() for e in (exempt_smarts or ()) if e and e.strip())
     if mod == "protac" and "phthalimide" not in [e.lower() for e in exempts]:

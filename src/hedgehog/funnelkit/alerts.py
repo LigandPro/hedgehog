@@ -9,14 +9,16 @@ from pathlib import Path
 from typing import Any
 
 from rdkit import Chem
-from rdkit.Chem import FindMolChiralCenters
 
 from hedgehog.funnelkit.lilly_compat import (
     resolve_lilly_backend,
     score_mol_lilly_compat,
 )
 from hedgehog.funnelkit.modality import WARHEAD_SMARTS
-from hedgehog.funnelkit.ring_systems import evaluate_ring_systems
+from hedgehog.funnelkit.ring_systems import (
+    count_true_undefined_stereocenters,
+    evaluate_ring_systems,
+)
 
 _STRUCT_DATA_DIR = Path(__file__).resolve().parents[1] / "struct_filters" / "data"
 
@@ -121,7 +123,7 @@ EXEMPT_PHARMACOPHORE_SMARTS: dict[str, str] = {
     "carboxylic_acid": "[CX3](=[OX1])[OX2H1,OX1-]",
     "phthalimide": "[#7;r5]1-[#6](=[#8])-c2ccccc2-[#6]1=[#8]",
     "catechol": "[OX2H1]c1ccccc1[OX2H1]",
-    "nitro": "[$([NX3](=O)=O),$([NX3+](=O)[O-])]",
+    "nitro": "[$([NX3](=O)=O),$([NX3+](=O)[O-])](~[OX1,OX1-])~[OX1,OX1-]",
     "tetrazole": "c1nnn[nH]1",
     "sulfonamide": "[SX4](=[OX1])(=[OX1])[NX3]",
     "thiol": "[#6][SX2H1]",
@@ -157,11 +159,34 @@ STRICT_GENOTOX_SMARTS: tuple[tuple[str, str, str], ...] = (
     (
         "gtx_alkyl_sulfonate",
         "alkyl_sulfonate_alkylator",
-        "[CX4][OX2][SX4](=[OX1])(=[OX1])[#6]",
+        "[CX4][OX2][SX4](=[OX1])(=[OX1])[#6,#8]",
     ),
     ("gtx_triazene", "triazene_alkylator", "[#7]=[#7]-[#7]"),
-    ("gtx_diazonium", "diazo_diazonium_mutagen", "[#6]=[NX2+]=[NX1-]"),
-    ("gtx_azide", "organic_azide_mutagen", "[#6][NX2]=[NX2+]=[NX1-]"),
+    (
+        "gtx_diazonium",
+        "diazo_diazonium_mutagen",
+        "[$([#6]=[NX2+]=[NX1-]),$([#6][NX2+]#[NX1])]",
+    ),
+    (
+        "gtx_11_hydrazine",
+        "1,1-Disubstituted hydrazine (UDMH-class mutagen)",
+        "[NX3;H2][NX3;!$([#7][CX3,SX4]=O)]",
+    ),
+    (
+        "gtx_aryl_hydroxylamine",
+        "Aromatic hydroxylamine (direct Ames mutagen)",
+        "[a][NX3;H1,H0][OX2H1]",
+    ),
+    (
+        "gtx_aminobiphenyl",
+        "4-Aminobiphenyl / 2-naphthylamine class carcinogen",
+        "[$([NX3H2]c1ccc(-c2ccccc2)cc1),$([NX3H2]c1ccc2ccccc2c1)]",
+    ),
+    (
+        "gtx_azide",
+        "organic_azide_mutagen",
+        "[$([#6][NX2]=[NX2+]=[NX1-]),$([#6][NX2-][NX2+]#[NX1])]",
+    ),
     ("gtx_hydrazine", "hydrazine_mutagen", "[NX3;H2,H1][NX3;H2,H1]"),
     ("gtx_acyl_halide", "acyl_halide_alkylator", "[CX3](=[OX1])[Cl,Br,I]"),
 )
@@ -408,61 +433,193 @@ def classify_warhead_reactivity(warhead_label: str | None) -> str | None:
     return "custom"
 
 
+def _mask_exempt_atoms_for_nibr(mol: Chem.Mol, exempt_atoms: set[int]) -> Chem.Mol:
+    """Neutralize exempted pharmacophore atoms cleanly before NIBR/MolGraph/Lilly evaluation."""
+    if not exempt_atoms:
+        return mol
+    rw = Chem.RWMol(mol)
+    atoms_to_remove: list[int] = []
+    for idx in sorted(exempt_atoms):
+        if idx >= rw.GetNumAtoms():
+            continue
+        atom = rw.GetAtomWithIdx(idx)
+        anum = atom.GetAtomicNum()
+        if atom.IsInRing():
+            if not atom.GetIsAromatic() and anum in {7, 8, 16}:
+                atom.SetAtomicNum(6)
+                atom.SetFormalCharge(0)
+            continue
+        if anum == 5:
+            atom.SetAtomicNum(6)
+            atom.SetFormalCharge(0)
+        elif anum == 16 and atom.GetTotalNumHs() >= 1:
+            atom.SetAtomicNum(6)
+            atom.SetFormalCharge(0)
+        elif anum == 7 and atom.GetFormalCharge() == 1:
+            # Nitro group [N+](=O)[O-] -> methyl
+            for nbr in atom.GetNeighbors():
+                if nbr.GetIdx() in exempt_atoms and nbr.GetAtomicNum() == 8:
+                    atoms_to_remove.append(nbr.GetIdx())
+            atom.SetAtomicNum(6)
+            atom.SetFormalCharge(0)
+        elif anum == 7 and atom.GetFormalCharge() == 0:
+            # Check hydroxamate -C(=O)-NH-OH or neutral nitro -N(=O)=O
+            o_nbrs = [
+                n
+                for n in atom.GetNeighbors()
+                if n.GetIdx() in exempt_atoms and n.GetAtomicNum() == 8
+            ]
+            c_carb_nbrs = [
+                n
+                for n in atom.GetNeighbors()
+                if n.GetIdx() in exempt_atoms
+                and n.GetAtomicNum() == 6
+                and any(
+                    cn.GetIdx() in exempt_atoms
+                    and cn.GetAtomicNum() == 8
+                    and rw.GetBondBetweenAtoms(n.GetIdx(), cn.GetIdx()).GetBondType()
+                    == Chem.BondType.DOUBLE
+                    for cn in n.GetNeighbors()
+                )
+            ]
+            if len(o_nbrs) == 2:
+                for n in o_nbrs:
+                    atoms_to_remove.append(n.GetIdx())
+                atom.SetAtomicNum(6)
+                atom.SetFormalCharge(0)
+            elif o_nbrs and c_carb_nbrs:
+                # Hydroxamate C(=O)-NH-OH -> neutralize carbonyl O= and remove -NH-OH so cinnamoyl enone is not flagged
+                for cn in c_carb_nbrs:
+                    for c_nbr in cn.GetNeighbors():
+                        if c_nbr.GetIdx() in exempt_atoms and c_nbr.GetAtomicNum() == 8:
+                            atoms_to_remove.append(c_nbr.GetIdx())
+                for n in o_nbrs:
+                    atoms_to_remove.append(n.GetIdx())
+                atoms_to_remove.append(idx)
+        elif anum == 8 and atom.GetDegree() == 1:
+            nbr = atom.GetNeighbors()[0]
+            bond = rw.GetBondBetweenAtoms(idx, nbr.GetIdx())
+            if bond is not None and bond.GetBondType() == Chem.BondType.SINGLE:
+                if nbr.GetAtomicNum() == 7 and nbr.GetIdx() in exempt_atoms:
+                    atoms_to_remove.append(idx)
+                elif nbr.GetAtomicNum() == 6 and nbr.GetIsAromatic():
+                    # Catechol / phenol OH -> methyl
+                    atom.SetAtomicNum(6)
+                    atom.SetFormalCharge(0)
+                else:
+                    atom.SetAtomicNum(6)
+                    atom.SetFormalCharge(0)
+    for idx in sorted(set(atoms_to_remove), reverse=True):
+        if idx < rw.GetNumAtoms():
+            rw.RemoveAtom(idx)
+    masked = rw.GetMol()
+    try:
+        Chem.SanitizeMol(masked)
+        return masked
+    except Exception:
+        return mol
+
+
 def mask_single_warhead(
     mol: Chem.Mol,
     warhead_patterns: list[tuple[str, Chem.Mol]],
-) -> tuple[Chem.Mol, str | None, list[int]]:
-    """Mask strictly ONE target warhead occurrence on a copy of mol."""
+) -> tuple[Chem.Mol, str | None, list[int], bool]:
+    """Neutralize strictly ONE covalent warhead occurrence."""
     for label, pat in warhead_patterns:
         matches = mol.GetSubstructMatches(pat)
         if not matches:
             continue
         target_atoms = set(matches[0])
-        rw = Chem.RWMol(mol)
+        if label in {"beta_lactam", "epoxide"}:
+            return Chem.Mol(mol), label, sorted(target_atoms), True
 
-        for bond in list(rw.GetBonds()):
-            a1, a2 = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-            if a1 in target_atoms and a2 in target_atoms:
-                btype = bond.GetBondType()
-                atom1 = rw.GetAtomWithIdx(a1)
-                atom2 = rw.GetAtomWithIdx(a2)
-                is_carbonyl_or_sulfonyl_o = btype == Chem.BondType.DOUBLE and {
-                    atom1.GetAtomicNum(),
-                    atom2.GetAtomicNum(),
-                } in ({6, 8}, {16, 8})
-                if not is_carbonyl_or_sulfonyl_o and btype in (
-                    Chem.BondType.DOUBLE,
-                    Chem.BondType.TRIPLE,
-                ):
-                    bond.SetBondType(Chem.BondType.SINGLE)
-                    if {atom1.GetAtomicNum(), atom2.GetAtomicNum()} == {6, 7}:
-                        for a in (atom1, atom2):
+        rw = Chem.RWMol(mol)
+        atoms_to_remove: list[int] = []
+        mutated = False
+
+        if label in {
+            "acrylamide",
+            "methacrylamide",
+            "michael_enone",
+            "vinyl_sulfone",
+            "vinyl_sulfonamide",
+        }:
+            for bond in rw.GetBonds():
+                if bond.GetBondType() == Chem.BondType.DOUBLE:
+                    a1, a2 = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                    if a1 in target_atoms and a2 in target_atoms:
+                        if (
+                            rw.GetAtomWithIdx(a1).GetAtomicNum() == 6
+                            and rw.GetAtomWithIdx(a2).GetAtomicNum() == 6
+                        ):
+                            bond.SetBondType(Chem.BondType.SINGLE)
+                            mutated = True
+        elif label == "propiolamide":
+            for bond in rw.GetBonds():
+                if bond.GetBondType() == Chem.BondType.TRIPLE:
+                    a1, a2 = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                    if a1 in target_atoms and a2 in target_atoms:
+                        bond.SetBondType(Chem.BondType.SINGLE)
+                        mutated = True
+        elif label in {"chloroacetamide", "bromoacetamide"}:
+            for idx in target_atoms:
+                if rw.GetAtomWithIdx(idx).GetAtomicNum() in {17, 35}:
+                    atoms_to_remove.append(idx)
+                    mutated = True
+        elif label == "sulfonyl_fluoride":
+            for idx in target_atoms:
+                if rw.GetAtomWithIdx(idx).GetAtomicNum() == 9:
+                    rw.GetAtomWithIdx(idx).SetAtomicNum(6)
+                    mutated = True
+        elif label in {"nitrile", "nitrile_peptidomimetic", "cyanamide"}:
+            for bond in rw.GetBonds():
+                if bond.GetBondType() == Chem.BondType.TRIPLE:
+                    a1, a2 = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                    if a1 in target_atoms and a2 in target_atoms:
+                        bond.SetBondType(Chem.BondType.SINGLE)
+                        for i in (a1, a2):
+                            a = rw.GetAtomWithIdx(i)
                             if a.GetAtomicNum() == 7:
                                 a.SetAtomicNum(6)
+                        mutated = True
+        elif label == "aldehyde":
+            for bond in rw.GetBonds():
+                if bond.GetBondType() == Chem.BondType.DOUBLE:
+                    a1, a2 = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
+                    if a1 in target_atoms and a2 in target_atoms:
+                        if {
+                            rw.GetAtomWithIdx(a1).GetAtomicNum(),
+                            rw.GetAtomWithIdx(a2).GetAtomicNum(),
+                        } == {6, 8}:
+                            bond.SetBondType(Chem.BondType.SINGLE)
+                            mutated = True
+        elif label == "alpha_ketoamide":
+            for idx in target_atoms:
+                atom = rw.GetAtomWithIdx(idx)
+                if atom.GetAtomicNum() != 6:
+                    continue
+                nbrs = list(atom.GetNeighbors())
+                if not any(n.GetAtomicNum() == 7 for n in nbrs):
+                    for nbr in nbrs:
+                        if nbr.GetAtomicNum() == 8:
+                            b = rw.GetBondBetweenAtoms(idx, nbr.GetIdx())
+                            if (
+                                b is not None
+                                and b.GetBondType() == Chem.BondType.DOUBLE
+                            ):
+                                atoms_to_remove.append(nbr.GetIdx())
+                                mutated = True
+        elif label == "boronic_acid":
+            for idx in target_atoms:
+                if rw.GetAtomWithIdx(idx).GetAtomicNum() == 5:
+                    rw.GetAtomWithIdx(idx).SetAtomicNum(6)
+                    mutated = True
+                    for nbr in rw.GetAtomWithIdx(idx).GetNeighbors():
+                        if nbr.GetIdx() in target_atoms and nbr.GetAtomicNum() == 8:
+                            atoms_to_remove.append(nbr.GetIdx())
 
-        atoms_to_remove: list[int] = []
-        for idx in sorted(target_atoms):
-            atom = rw.GetAtomWithIdx(idx)
-            anum = atom.GetAtomicNum()
-            if anum in (9, 17, 35, 53) and atom.GetDegree() == 1:
-                atoms_to_remove.append(idx)
-            elif anum == 5:
-                atom.SetAtomicNum(6)
-                for nb in list(atom.GetNeighbors()):
-                    if (
-                        nb.GetIdx() in target_atoms
-                        and nb.GetAtomicNum() == 8
-                        and nb.GetDegree() == 1
-                    ):
-                        atoms_to_remove.append(nb.GetIdx())
-            elif anum == 8 and atom.IsInRingSize(3):
-                atom.SetAtomicNum(6)
-            elif anum == 8 and atom.GetDegree() == 1:
-                nbs = list(atom.GetNeighbors())
-                if len(nbs) == 1 and nbs[0].GetIdx() in target_atoms:
-                    parent = nbs[0]
-                    if parent.GetAtomicNum() == 6 and parent.GetDegree() == 2:
-                        atoms_to_remove.append(idx)
+        if not mutated:
+            return Chem.Mol(mol), label, sorted(target_atoms), True
 
         for idx in sorted(set(atoms_to_remove), reverse=True):
             rw.RemoveAtom(idx)
@@ -470,18 +627,36 @@ def mask_single_warhead(
         masked = rw.GetMol()
         try:
             Chem.SanitizeMol(masked)
-            return masked, label, list(matches[0])
+            return masked, label, sorted(target_atoms), False
         except Exception:
-            return Chem.Mol(mol), label, list(matches[0])
+            return Chem.Mol(mol), label, sorted(target_atoms), True
 
-    return Chem.Mol(mol), None, []
+    return Chem.Mol(mol), None, [], False
 
 
-def _match_is_exempt(match_atoms: tuple[int, ...], exempt_atoms: set[int]) -> bool:
+def _match_is_exempt(
+    match_atoms: tuple[int, ...],
+    exempt_atoms: set[int],
+    *,
+    mol: Chem.Mol | None = None,
+    strict: bool = False,
+) -> bool:
     if not exempt_atoms or not match_atoms:
         return False
-    overlap = sum(1 for idx in match_atoms if idx in exempt_atoms)
-    return overlap == len(match_atoms) or (overlap / len(match_atoms)) >= 0.5
+    m_set = set(match_atoms)
+    if m_set.issubset(exempt_atoms):
+        return True
+    if strict or mol is None:
+        return False
+    # Allow at most 1 non-exempt anchor carbon (e.g. [#6]-C(=O)NO, [c]-NO2, [#6]-SH)
+    # ONLY when EVERY heteroatom in the alert match is inside exempt_atoms.
+    outside = m_set - exempt_atoms
+    if len(outside) > 1:
+        return False
+    if any(mol.GetAtomWithIdx(i).GetAtomicNum() != 6 for i in outside):
+        return False
+    heteros = [i for i in m_set if mol.GetAtomWithIdx(i).GetAtomicNum() != 6]
+    return bool(heteros) and all(i in exempt_atoms for i in heteros)
 
 
 def _evaluate_single_pass(
@@ -492,6 +667,7 @@ def _evaluate_single_pass(
     assay: str = "unknown",
     exempt_atoms: set[int] | None = None,
     ring_systems_db: str | Path | None = None,
+    ring_systems_mol: Chem.Mol | None = None,
     include_atom_indices: bool = False,
 ) -> dict[str, Any]:
     common_rules = load_common_alerts()
@@ -518,7 +694,18 @@ def _evaluate_single_pass(
         if not mol.HasSubstructMatch(rule.pattern):
             continue
         matches = mol.GetSubstructMatches(rule.pattern)
-        kept_matches = [m for m in matches if not _match_is_exempt(m, exempt_set)]
+        kept_matches = [
+            m
+            for m in matches
+            if not _match_is_exempt(
+                m,
+                exempt_set,
+                mol=mol,
+                strict=(
+                    rule.ruleset in GENOTOX_RULESETS or rule.ruleset == "StrictGenotox"
+                ),
+            )
+        ]
         if not kept_matches:
             exempted_hits.append(
                 {
@@ -555,7 +742,18 @@ def _evaluate_single_pass(
         if not mol.HasSubstructMatch(rule.pattern):
             continue
         matches = mol.GetSubstructMatches(rule.pattern)
-        kept_matches = [m for m in matches if not _match_is_exempt(m, exempt_set)]
+        kept_matches = [
+            m
+            for m in matches
+            if not _match_is_exempt(
+                m,
+                exempt_set,
+                mol=mol,
+                strict=(
+                    rule.ruleset in GENOTOX_RULESETS or rule.ruleset == "StrictGenotox"
+                ),
+            )
+        ]
         if not kept_matches:
             exempted_hits.append(
                 {
@@ -584,7 +782,18 @@ def _evaluate_single_pass(
         if not mol.HasSubstructMatch(rule.pattern):
             continue
         matches = mol.GetSubstructMatches(rule.pattern)
-        kept_matches = [m for m in matches if not _match_is_exempt(m, exempt_set)]
+        kept_matches = [
+            m
+            for m in matches
+            if not _match_is_exempt(
+                m,
+                exempt_set,
+                mol=mol,
+                strict=(
+                    rule.ruleset in GENOTOX_RULESETS or rule.ruleset == "StrictGenotox"
+                ),
+            )
+        ]
         if not kept_matches:
             exempted_hits.append(
                 {
@@ -612,7 +821,18 @@ def _evaluate_single_pass(
         if not mol.HasSubstructMatch(rule.pattern):
             continue
         matches = mol.GetSubstructMatches(rule.pattern)
-        kept_matches = [m for m in matches if not _match_is_exempt(m, exempt_set)]
+        kept_matches = [
+            m
+            for m in matches
+            if not _match_is_exempt(
+                m,
+                exempt_set,
+                mol=mol,
+                strict=(
+                    rule.ruleset in GENOTOX_RULESETS or rule.ruleset == "StrictGenotox"
+                ),
+            )
+        ]
         if not kept_matches:
             exempted_hits.append(
                 {
@@ -636,7 +856,9 @@ def _evaluate_single_pass(
         hits_by_family["bioactivation_genotox"].append(rec)
         assay_risks.add("genotoxicity_risk")
 
-    ring_info = evaluate_ring_systems(mol, db_path=ring_systems_db)
+    ring_info = evaluate_ring_systems(
+        ring_systems_mol if ring_systems_mol is not None else mol
+    )
     if ring_info["bredt_violation"]:
         hits_by_family["chemical_instability"].append(
             {
@@ -666,7 +888,12 @@ def _evaluate_single_pass(
     nibr_filter = _get_nibr_filter()
     if nibr_filter is not None:
         try:
-            res = nibr_filter([mol], n_jobs=1, scheduler="threads", keep_details=True)
+            nibr_mol = (
+                _mask_exempt_atoms_for_nibr(mol, exempt_atoms) if exempt_atoms else mol
+            )
+            res = nibr_filter(
+                [nibr_mol], n_jobs=1, scheduler="threads", keep_details=True
+            )
             if len(res) > 0:
                 row = res.iloc[0]
                 nibr_pass = bool(row.get("pass_filter", True))
@@ -679,7 +906,7 @@ def _evaluate_single_pass(
             pass
 
     effective_lilly_backend = resolve_lilly_backend(lilly_backend)
-    if effective_lilly_backend == "native":
+    if effective_lilly_backend == "native" and not exempt_atoms:
         try:
             from medchem.structural.lilly_demerits import LillyDemeritsFilters
 
@@ -698,9 +925,18 @@ def _evaluate_single_pass(
                 "backend": "native",
             }
         except Exception:
-            lilly_res = score_mol_lilly_compat(mol, demerit_cutoff=lilly_cutoff)
+            lilly_res = score_mol_lilly_compat(
+                mol, demerit_cutoff=lilly_cutoff, exempt_atoms=exempt_atoms
+            )
     else:
-        lilly_res = score_mol_lilly_compat(mol, demerit_cutoff=lilly_cutoff)
+        lilly_mol = (
+            _mask_exempt_atoms_for_nibr(mol, exempt_atoms) if exempt_atoms else mol
+        )
+        lilly_res = score_mol_lilly_compat(
+            lilly_mol,
+            demerit_cutoff=lilly_cutoff,
+            exempt_atoms=exempt_atoms if lilly_mol is mol else None,
+        )
 
     if not lilly_res["pass_filter"]:
         lilly_summary = ", ".join(lilly_res["reasons"][:3])
@@ -716,16 +952,16 @@ def _evaluate_single_pass(
             }
         )
 
-    chiral_centers = FindMolChiralCenters(
-        mol, includeUnassigned=True, useLegacyImplementation=False
-    )
-    undefined_stereo = sum(1 for _, label in chiral_centers if label == "?")
+    undefined_stereo = count_true_undefined_stereocenters(mol)
 
     molgraph_severity = 0
     mg_catalog, mg_severities = _get_molgraph_catalog()
     if mg_catalog is not None and mg_severities is not None:
         try:
-            for entry in mg_catalog.GetMatches(mol):
+            mg_mol = (
+                _mask_exempt_atoms_for_nibr(mol, exempt_atoms) if exempt_atoms else mol
+            )
+            for entry in mg_catalog.GetMatches(mg_mol):
                 try:
                     entry_idx = int(entry.GetDescription())
                 except (TypeError, ValueError):
@@ -770,6 +1006,11 @@ def _evaluate_single_pass(
         "lilly_backend": lilly_res["backend"],
         "undefined_stereocenters": undefined_stereo,
         "assay_risk_flags": sorted(assay_risks),
+        "assay_guidance": [
+            ASSAY_RISK_GUIDANCE[f]
+            for f in sorted(assay_risks)
+            if f in ASSAY_RISK_GUIDANCE
+        ],
     }
 
 
@@ -782,6 +1023,7 @@ def evaluate_dual_track_alerts(
     lilly_cutoff: int = 160,
     lilly_backend: str = "auto",
     ring_systems_db: str | Path | None = None,
+    ring_systems_mol: Chem.Mol | None = None,
     include_atom_indices: bool = False,
 ) -> dict[str, Any]:
     """Evaluate 6-family alerts with optional single-warhead masking and pharmacophore exemption."""
@@ -814,8 +1056,9 @@ def evaluate_dual_track_alerts(
         lilly_cutoff=lilly_cutoff,
         lilly_backend=lilly_backend,
         assay=assay,
-        exempt_atoms=exempt_atoms,
+        exempt_atoms=None,
         ring_systems_db=ring_systems_db,
+        ring_systems_mol=mol,
         include_atom_indices=include_atom_indices,
     )
 
@@ -826,7 +1069,9 @@ def evaluate_dual_track_alerts(
     effective = raw
 
     if patterns:
-        masked_mol, matched_label, matched_atoms = mask_single_warhead(mol, patterns)
+        masked_mol, matched_label, matched_atoms, use_exempt_only = mask_single_warhead(
+            mol, patterns
+        )
         if matched_label is not None:
             warhead_masked = True
             warhead_matched = matched_label
@@ -835,6 +1080,8 @@ def evaluate_dual_track_alerts(
             for _lbl, pat in exempt_patterns:
                 for m in masked_mol.GetSubstructMatches(pat):
                     masked_exempt_atoms.update(m)
+            if use_exempt_only:
+                masked_exempt_atoms.update(matched_atoms)
             effective = _evaluate_single_pass(
                 masked_mol,
                 lilly_cutoff=lilly_cutoff,
@@ -842,11 +1089,21 @@ def evaluate_dual_track_alerts(
                 assay=assay,
                 exempt_atoms=masked_exempt_atoms,
                 ring_systems_db=ring_systems_db,
+                ring_systems_mol=mol,
                 include_atom_indices=include_atom_indices,
             )
+    if not warhead_masked and exempt_atoms:
+        effective = _evaluate_single_pass(
+            mol,
+            lilly_cutoff=lilly_cutoff,
+            lilly_backend=lilly_backend,
+            assay=assay,
+            exempt_atoms=exempt_atoms,
+            ring_systems_db=ring_systems_db,
+            ring_systems_mol=mol,
+            include_atom_indices=include_atom_indices,
+        )
 
-    assay_flags = list(effective["assay_risk_flags"])
-    guidance = [ASSAY_RISK_GUIDANCE[f] for f in assay_flags if f in ASSAY_RISK_GUIDANCE]
     return {
         "raw": raw,
         "effective": effective,
@@ -856,6 +1113,6 @@ def evaluate_dual_track_alerts(
         "warhead_atom_indices": warhead_atoms,
         "exempt_pharmacophores_matched": exempt_matched_labels,
         "exempt_atom_indices": sorted(exempt_atoms),
-        "assay_risk_flags": assay_flags,
-        "assay_guidance": guidance,
+        "assay_risk_flags": effective["assay_risk_flags"],
+        "assay_guidance": effective["assay_guidance"],
     }

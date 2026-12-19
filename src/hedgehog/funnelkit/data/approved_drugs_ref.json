@@ -89,7 +89,7 @@
       "name": "rivaroxaban",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "O=C1OCCN1c1ccc(N2C[C@H](CNC(=O)c3ccc(Cl)s3)OC2=O)cc1"
+      "smiles": "O=C1CN(c2ccc(N3C[C@H](CNC(=O)c4ccc(Cl)s4)OC3=O)cc2)CCO1"
     },
     {
       "name": "tofacitinib",
@@ -230,16 +230,10 @@
       "smiles": "CC[C@H]1OC(=O)[C@H](C)[C@@H](O[C@H]2C[C@@](C)(OC)[C@@H](O)[C@H](C)O2)[C@H](C)[C@@H](O[C@@H]2O[C@H](C)C[C@@H](N(C)C)[C@H]2O)[C@](C)(O)C[C@@H](C)C(=O)[C@H](C)[C@@H](O)[C@]1(C)O"
     },
     {
-      "name": "cyclosporine_like_macrocycle",
-      "modality": "macrocycle",
-      "route": "oral",
-      "smiles": "CC1NC(=O)C(CC(C)C)NC(=O)C(C(C)C)NC(=O)C(Cc2ccccc2)NC(=O)C(C)NC(=O)C1"
-    },
-    {
       "name": "pacritinib",
       "modality": "macrocycle",
       "route": "oral",
-      "smiles": "c1cc2c(cc1OCCCN1CCCC1)OCCOCCCc1cccc(c1)Nc1nccc-2n1"
+      "smiles": "C1CCN(C1)CCOc2ccc3c(c2)Nc4nccc(n4)c5cccc(c5)COC/C=C/COC3"
     },
     {
       "name": "theophylline",
@@ -288,6 +282,125 @@
       "modality": "fragment",
       "route": "cns",
       "smiles": "NC12CC3CC(CC(C3)C1)C2"
+    },
+    {
+      "name": "cyclosporine_a",
+      "smiles": "CC[C@@H]1NC(=O)[C@H]([C@H](O)[C@H](C)C/C=C/C)N(C)C(=O)CN(C)C(=O)[C@H](CC(C)C)N(C)C(=O)[C@H](C(C)C)NC(=O)[C@H](CC(C)C)N(C)C(=O)[C@@H](C)NC(=O)[C@H](C)NC(=O)[C@H](CC(C)C)N(C)C(=O)[C@H](CC(C)C)N(C)C(=O)[C@H](C(C)C)N(C)C1=O",
+      "modality": "macrocycle",
+      "route": "oral",
+      "class": "immunosuppressant"
+    },
+    {
+      "name": "fluticasone_propionate",
+      "smiles": "CCC(=O)O[C@@]1(C(=O)SCF)[C@H](C)C[C@H]2[C@@H]3C[C@H](F)C4=CC(=O)C=C[C@]4(C)[C@@]3(F)[C@@H](O)C[C@@]21C",
+      "modality": "small-molecule",
+      "route": "inhaled",
+      "class": "corticosteroid"
+    },
+    {
+      "name": "spironolactone",
+      "smiles": "CC(=O)S[C@@H]1CC2=CC(=O)CC[C@]2(C)[C@H]2CC[C@@]3(C)[C@@H](CC[C@]34CCC(=O)O4)[C@@H]12",
+      "modality": "small-molecule",
+      "route": "oral",
+      "class": "spirolactone"
+    },
+    {
+      "name": "ciprofloxacin",
+      "smiles": "O=C(O)c1cn(C2CC2)c2cc(N3CCNCC3)c(F)cc2c1=O",
+      "modality": "small-molecule",
+      "route": "oral",
+      "class": "fluoroquinolone"
+    },
+    {
+      "name": "amoxicillin",
+      "smiles": "CC1(C)S[C@@H]2[C@H](NC(=O)[C@H](N)c3ccc(O)cc3)C(=O)N2[C@H]1C(=O)O",
+      "modality": "covalent",
+      "route": "oral",
+      "class": "beta_lactam"
+    },
+    {
+      "name": "lenalidomide",
+      "smiles": "Nc1cccc2c1CN(C1CCC(=O)NC1=O)C2=O",
+      "modality": "small-molecule",
+      "route": "oral",
+      "class": "imid"
+    },
+    {
+      "name": "suvorexant",
+      "smiles": "Cc1ccc(-n2nccn2)c(C(=O)N2CCN(c3nc4ccccc4o3)CC[C@H]2C)c1",
+      "modality": "small-molecule",
+      "route": "cns",
+      "class": "orexin_antagonist"
+    },
+    {
+      "name": "pazopanib",
+      "smiles": "Cc1ccc(Nc2nccc(N(C)c3ccc4c(C)n(C)nc4c3)n2)cc1S(N)(=O)=O",
+      "modality": "small-molecule",
+      "route": "oral",
+      "class": "kinase_inhibitor"
+    },
+    {
+      "name": "vildagliptin",
+      "smiles": "N#C[C@@H]1CCCN1C(=O)CNC12CC3CC(CC(O)(C3)C1)C2",
+      "modality": "small-molecule",
+      "route": "oral",
+      "class": "dpp4_inhibitor"
+    },
+    {
+      "name": "octreotide",
+      "smiles": "C[C@@H](O)[C@@H](CO)NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@H](N)Cc2ccccc2)C(=O)N[C@@H](Cc2ccccc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1",
+      "modality": "peptide",
+      "route": "iv",
+      "class": "somatostatin_peptide"
+    },
+    {
+      "name": "desmopressin",
+      "smiles": "N=C(N)CCC[C@H](NC(=O)[C@@H]1CCCN1C(=O)[C@@H]1CSSCCC(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@@H](Cc2ccccc2)C(=O)N[C@H](CCC(N)=O)C(=O)N[C@@H](CC(N)=O)C(=O)N1)C(=O)NCC(N)=O",
+      "modality": "peptide",
+      "route": "iv",
+      "class": "cyclic_peptide"
+    },
+    {
+      "name": "psma_617_apo",
+      "smiles": "O=C(O)CC[C@H](NC(=O)N[C@@H](CCCCNC(=O)[C@H](Cc1ccc2ccccc2c1)NC(=O)[C@H]1CC[C@H](CNC(=O)CN2CCN(CC(=O)O)CCN(CC(=O)O)CCN(CC(=O)O)CC2)CC1)C(=O)O)C(=O)O",
+      "modality": "rlt-chelator",
+      "route": "iv",
+      "class": "rlt_psma"
+    },
+    {
+      "name": "lu_psma_617",
+      "smiles": "[Lu+3].O=C(O)CC[C@H](NC(=O)N[C@@H](CCCCNC(=O)[C@H](Cc1ccc2ccccc2c1)NC(=O)[C@H]1CC[C@H](CNC(=O)CN2CCN(CC(=O)[O-])CCN(CC(=O)[O-])CCN(CC(=O)[O-])CC2)CC1)C(=O)O)C(=O)O",
+      "modality": "rlt-chelator",
+      "route": "iv",
+      "class": "rlt_psma"
+    },
+    {
+      "name": "dotatate_apo",
+      "smiles": "C[C@@H](O)[C@H](NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@H](Cc2ccccc2)NC(=O)CN2CCN(CC(=O)O)CCN(CC(=O)O)CCN(CC(=O)O)CC2)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1)C(=O)O",
+      "modality": "rlt-chelator",
+      "route": "iv",
+      "class": "rlt_sstr2"
+    },
+    {
+      "name": "lu_dotatate",
+      "smiles": "[Lu+3].C[C@@H](O)[C@H](NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@H](Cc2ccccc2)NC(=O)CN2CCN(CC(=O)[O-])CCN(CC(=O)[O-])CCN(CC(=O)[O-])CC2)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1)C(=O)O",
+      "modality": "rlt-chelator",
+      "route": "iv",
+      "class": "rlt_sstr2"
+    },
+    {
+      "name": "bavdegalutamide_arv110",
+      "smiles": "Cc1cc(Cl)ccc1O[C@H]1CC[C@H](NC(=O)c2ccc(N3CCN(CC4CCN(c5ccc(N6C(=O)c7cccc(F)c7C6=O)cc5)CC4)CC3)nc2)CC1",
+      "modality": "protac",
+      "route": "oral",
+      "class": "protac_ar"
+    },
+    {
+      "name": "vepdegestrant_arv471",
+      "smiles": "O=C1CCC(N2Cc3c(ccc(N4CCN(CC5CCN(c6ccc([C@H]7CCc8cc(O)ccc8[C@@H]7c7ccccc7)cc6)CC5)CC4)c3)C2=O)C(=O)N1",
+      "modality": "protac",
+      "route": "oral",
+      "class": "protac_er"
     }
   ]
 }

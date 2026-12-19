@@ -7,6 +7,8 @@ from typing import Any
 from rdkit import Chem
 from rdkit.Chem import FindMolChiralCenters
 
+from hedgehog.funnelkit.ring_systems import count_true_undefined_stereocenters
+
 _OXADIAZOLE_123 = Chem.MolFromSmarts("o1nnc[c,C]1")
 _OXADIAZOLE_123_ALT = Chem.MolFromSmarts("[#8]1:[#7]:[#7]:[#6]:[#6]:1")
 _ARYL_TMS = Chem.MolFromSmarts("[c][Si]([CH3])([CH3])[CH3]")
@@ -107,8 +109,9 @@ def evaluate_cro_red_flags(
     chiral_centers = FindMolChiralCenters(
         mol, includeUnassigned=True, useLegacyImplementation=False
     )
-    chiral_total = len(chiral_centers)
-    chiral_undef = sum(1 for _, label in chiral_centers if label == "?")
+    chiral_defined = sum(1 for _, label in chiral_centers if label != "?")
+    chiral_total = chiral_defined + count_true_undefined_stereocenters(mol)
+    chiral_undef = count_true_undefined_stereocenters(mol)
     stereoisomers = 2 ** min(chiral_total, 10)
     if chiral_total >= 3:
         flags.append("chiral_sfc_high_stereocenter_load")

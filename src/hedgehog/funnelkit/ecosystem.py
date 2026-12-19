@@ -2,23 +2,67 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import shlex
+import tempfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import yaml
 from rdkit import Chem
-from rdkit.Chem import rdMolAlign
+from rdkit.Chem import AllChem
+from rdkit.Chem.MolStandardize import rdMolStandardize
 
-from hedgehog.funnelkit.modality import ALL_METAL_SYMBOLS, RLT_CHELATOR_SMARTS
+from hedgehog.funnelkit.modality import (
+    ALL_METAL_SYMBOLS,
+    RLT_CHELATOR_SMARTS,
+    detect_modality,
+)
 
 _COMPILED_CHELATOR_CORES = [
     (name, Chem.MolFromSmarts(smarts)) for name, smarts in RLT_CHELATOR_SMARTS.items()
 ]
+_UNCHARGER = rdMolStandardize.Uncharger()
 
 COMMERCIAL_SAFE_COFOLD_ENGINES: tuple[str, ...] = ("boltz", "openfold3", "protenix")
 FORBIDDEN_DOCKER_POOLS: tuple[str, ...] = ("molab", "colab", "kaggle")
+
+_WATER_AND_BUFFER_RESNAMES: frozenset[str] = frozenset(
+    {
+        "HOH",
+        "WAT",
+        "DOD",
+        "H2O",
+        "NA",
+        "K",
+        "CL",
+        "BR",
+        "IOD",
+        "MG",
+        "CA",
+        "ZN",
+        "MN",
+        "FE",
+        "CU",
+        "SO4",
+        "PO4",
+        "GOL",
+        "EDO",
+        "DMS",
+        "DMSO",
+        "PEG",
+        "ACT",
+        "ACE",
+        "MES",
+        "TRS",
+        "EPE",
+        "FMT",
+        "CIT",
+    }
+)
 
 
 def _load_registry(source_path: str | Path) -> tuple[Path, pd.DataFrame]:
@@ -52,13 +96,105 @@ def _save_registry(src_path: Path, df: pd.DataFrame) -> dict[str, str | None]:
     }
 
 
+def _expand_chelator_pendant_arms(mol: Chem.Mol, core_atoms: set[int]) -> set[int]:
+    """Expand chelator macrocycle/core atoms to include acetate/glutarate/amide pendant arms up to the amide C=O."""
+    expanded = set(core_atoms)
+
+    def _is_carbonyl_carbon(atom: Chem.Atom) -> bool:
+        if atom.GetAtomicNum() != 6:
+            return False
+        for b in atom.GetBonds():
+            if b.GetBondType() == Chem.BondType.DOUBLE:
+                other = b.GetOtherAtom(atom)
+                if other.GetAtomicNum() in {8, 16}:
+                    return True
+        return False
+
+    frontier = list(core_atoms)
+    for _depth in range(4):
+        next_frontier: list[int] = []
+        for idx in frontier:
+            atom = mol.GetAtomWithIdx(idx)
+            for nbr in atom.GetNeighbors():
+                n_idx = nbr.GetIdx()
+                if n_idx in expanded or nbr.IsInRing():
+                    continue
+                if nbr.GetAtomicNum() == 6:
+                    if _is_carbonyl_carbon(nbr):
+                        expanded.add(n_idx)
+                        for c_nbr in nbr.GetNeighbors():
+                            cn_idx = c_nbr.GetIdx()
+                            if cn_idx in expanded:
+                                continue
+                            b = mol.GetBondBetweenAtoms(n_idx, cn_idx)
+                            if (
+                                b is not None
+                                and b.GetBondType() == Chem.BondType.DOUBLE
+                                and c_nbr.GetAtomicNum() in {8, 16}
+                            ):
+                                expanded.add(cn_idx)
+                            elif c_nbr.GetAtomicNum() == 8 and c_nbr.GetDegree() == 1:
+                                expanded.add(cn_idx)
+                            elif c_nbr.GetAtomicNum() == 7 and c_nbr.GetDegree() == 1:
+                                expanded.add(cn_idx)
+                    elif nbr.GetHybridization() == Chem.HybridizationType.SP3:
+                        has_nearby_carbonyl = False
+                        seen_loc = set(expanded) | {n_idx}
+                        q = [(n_idx, 0)]
+                        while q:
+                            cur, d = q.pop(0)
+                            if d > 3:
+                                continue
+                            ca = mol.GetAtomWithIdx(cur)
+                            if _is_carbonyl_carbon(ca):
+                                has_nearby_carbonyl = True
+                                break
+                            if d == 3:
+                                continue
+                            for nb2 in ca.GetNeighbors():
+                                nb2_idx = nb2.GetIdx()
+                                if (
+                                    nb2_idx not in seen_loc
+                                    and not nb2.IsInRing()
+                                    and nb2.GetAtomicNum() == 6
+                                ):
+                                    seen_loc.add(nb2_idx)
+                                    q.append((nb2_idx, d + 1))
+                        if has_nearby_carbonyl:
+                            expanded.add(n_idx)
+                            next_frontier.append(n_idx)
+        frontier = next_frontier
+        if not frontier:
+            break
+
+    for idx in list(expanded):
+        atom = mol.GetAtomWithIdx(idx)
+        if atom.GetAtomicNum() != 6:
+            continue
+        for nbr in atom.GetNeighbors():
+            n_idx = nbr.GetIdx()
+            if n_idx in expanded or nbr.IsInRing():
+                continue
+            if _is_carbonyl_carbon(nbr):
+                non_term = [
+                    x
+                    for x in nbr.GetNeighbors()
+                    if x.GetIdx() != idx and x.GetDegree() > 1
+                ]
+                if not non_term:
+                    expanded.add(n_idx)
+                    for x in nbr.GetNeighbors():
+                        if x.GetIdx() != idx:
+                            expanded.add(x.GetIdx())
+    return expanded
+
+
 def strip_rlt_chelator_to_vector(smiles: str) -> tuple[str, str | None]:
-    """Disconnect metal ion and cleave a DOTA/NOTA/DTPA/HBED chelator core to isolate the targeting vector."""
+    """Disconnect metal ion and cleave a chelator + pendant arms to isolate the free targeting vector."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return smiles, None
 
-    # Remove metal atoms first
     rw = Chem.RWMol(mol)
     metal_indices = [
         a.GetIdx() for a in rw.GetAtoms() if a.GetSymbol() in ALL_METAL_SYMBOLS
@@ -85,16 +221,20 @@ def strip_rlt_chelator_to_vector(smiles: str) -> tuple[str, str | None]:
             break
 
     if not matched_core_name:
+        try:
+            main_frag = _UNCHARGER.uncharge(main_frag)
+            Chem.SanitizeMol(main_frag)
+        except Exception:
+            pass
         return Chem.MolToSmiles(main_frag, isomericSmiles=True, canonical=True), (
             "metal_stripped" if metal_indices else None
         )
 
-    # Expand core to include acetate/amide pendant arms directly hanging off chelator nitrogens
-    # Keep cutting boundary bonds leaving the chelator macrocycle+arms into the targeting vector.
+    expanded_core = _expand_chelator_pendant_arms(main_frag, core_atoms)
     boundary_bonds: list[int] = []
     for bond in main_frag.GetBonds():
         a1, a2 = bond.GetBeginAtomIdx(), bond.GetEndAtomIdx()
-        if (a1 in core_atoms) != (a2 in core_atoms):
+        if (a1 in expanded_core) != (a2 in expanded_core):
             boundary_bonds.append(bond.GetIdx())
 
     if not boundary_bonds:
@@ -102,7 +242,6 @@ def strip_rlt_chelator_to_vector(smiles: str) -> tuple[str, str | None]:
             main_frag, isomericSmiles=True, canonical=True
         ), f"chelator_only:{matched_core_name}"
 
-    # Select the largest non-chelator, non-acetate substituent fragment as the targeting vector.
     frag_mol = Chem.FragmentOnBonds(main_frag, boundary_bonds, addDummies=False)
     candidates: list[Chem.Mol] = []
     for frag in Chem.GetMolFrags(frag_mol, asMols=True, sanitizeFrags=True):
@@ -118,10 +257,69 @@ def strip_rlt_chelator_to_vector(smiles: str) -> tuple[str, str | None]:
         return Chem.MolToSmiles(
             main_frag, isomericSmiles=True, canonical=True
         ), f"chelator_no_separate_vector:{matched_core_name}"
+
     vector = max(candidates, key=lambda m: m.GetNumHeavyAtoms())
+    try:
+        vector = _UNCHARGER.uncharge(vector)
+        Chem.SanitizeMol(vector)
+    except Exception:
+        pass
     vec_smi = Chem.MolToSmiles(vector, isomericSmiles=True, canonical=True)
     note = f"stripped_{matched_core_name}; conjugate_late_stage_with_commercial_chelator_ester"
     return vec_smi, note
+
+
+def _read_protein_sequence_if_fasta(protein: str | None) -> str | None:
+    if not protein:
+        return None
+    p = Path(protein).expanduser()
+    if p.is_file() and p.suffix.lower() in {".fasta", ".fa", ".faa", ".seq", ".txt"}:
+        chains: list[str] = []
+        current: list[str] = []
+        for raw_line in p.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                if current:
+                    chains.append("".join(current))
+                    current = []
+            else:
+                current.append(line.replace(" ", ""))
+        if current:
+            chains.append("".join(current))
+        if chains:
+            return ":".join(chains)
+    return str(protein)
+
+
+def _merge_ligand_into_af3_json(
+    receptor_doc: dict[str, Any], mol_id: str, smiles: str
+) -> dict[str, Any]:
+    doc = copy.deepcopy(receptor_doc)
+    doc["name"] = mol_id
+    seqs = doc.setdefault("sequences", [])
+    used_ids: set[str] = set()
+    for entry in seqs:
+        if not isinstance(entry, dict):
+            continue
+        for val in entry.values():
+            if isinstance(val, dict) and "id" in val:
+                raw_id = val["id"]
+                if isinstance(raw_id, list):
+                    used_ids.update(str(x) for x in raw_id)
+                else:
+                    used_ids.add(str(raw_id))
+    lig_id = "L"
+    if lig_id in used_ids:
+        for cand in "LMNOPQRSTUVWXYZABCDEFGHIJK":
+            if cand not in used_ids:
+                lig_id = cand
+                break
+        else:
+            lig_id = "LIG1"
+    seqs.append({"ligand": {"id": lig_id, "smiles": smiles}})
+    return doc
 
 
 def export_for_cofoldkit(
@@ -166,7 +364,6 @@ def export_for_cofoldkit(
             "Use commercial 3-engine consensus boltz;openfold3;protenix (-bop) or pass --no-commercial-only."
         )
 
-    # Check metal charge conservation for RLT complexes before burning GPU
     skipped_charge: list[str] = []
     if "metal_charge_ok" in pool.columns and not force:
         bad_mask = ~pool["metal_charge_ok"].fillna(True).astype(bool)
@@ -176,6 +373,21 @@ def export_for_cofoldkit(
 
     out_p = Path(out_dir).expanduser().resolve()
     out_p.mkdir(parents=True, exist_ok=True)
+
+    protein_seq = _read_protein_sequence_if_fasta(protein)
+    af3_template_doc: dict[str, Any] | None = None
+    af3_inputs_dir: Path | None = None
+    if af3_json:
+        af3_p = Path(af3_json).expanduser()
+        if af3_p.is_file():
+            try:
+                loaded = json.loads(af3_p.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    af3_template_doc = loaded
+                    af3_inputs_dir = out_p / "af3_inputs"
+                    af3_inputs_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                af3_template_doc = None
 
     ligands_rows: list[dict[str, Any]] = []
     batch_rows: list[dict[str, Any]] = []
@@ -187,16 +399,27 @@ def export_for_cofoldkit(
         ligands_rows.append({"id": mid, "smiles": smi})
         batch_row: dict[str, Any] = {
             "id": mid,
-            "smiles": smi,
             "models": chosen_models,
             "n_models": int(n_models),
             "seeds": str(seeds),
         }
-        if af3_json:
+        if af3_template_doc is not None and af3_inputs_dir is not None:
+            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in mid)[
+                :80
+            ]
+            merged_path = af3_inputs_dir / f"{safe_name}.json"
+            merged_doc = _merge_ligand_into_af3_json(af3_template_doc, mid, smi)
+            merged_path.write_text(
+                json.dumps(merged_doc, indent=2) + "\n", encoding="utf-8"
+            )
+            batch_row["af3_json"] = str(merged_path)
+        elif af3_json:
             batch_row["af3_json"] = str(af3_json)
-        elif protein:
-            batch_row["protein"] = str(protein)
-        if ccd:
+        else:
+            batch_row["smiles"] = smi
+            if protein_seq:
+                batch_row["protein"] = protein_seq
+        if ccd and af3_template_doc is None:
             batch_row["ccd"] = str(ccd)
         if (
             pd.notna(row.get("warhead_matched"))
@@ -219,7 +442,12 @@ def export_for_cofoldkit(
         warnings.append(
             "CONFIDENTIALITY WARNING: --msa auto may query external MMseqs2 servers on cloud pools; precompute local MSA or pass --msa none/local."
         )
+    if af3_json and af3_template_doc is None:
+        warnings.append(
+            f"af3_json path {af3_json!r} was not readable locally; prefer cofoldkit run <receptor.json> <out> -bop --ligands {ligands_csv} --no_server for 1 receptor x M ligands."
+        )
 
+    receptor_arg = af3_json or protein or "receptor.json"
     manifest = {
         "target_tool": "cofoldkit",
         "source_registry": str(src_path),
@@ -232,10 +460,12 @@ def export_for_cofoldkit(
         "artifacts": {
             "ligands_csv": str(ligands_csv),
             "batch_manifest_csv": str(batch_csv),
+            "af3_inputs_dir": str(af3_inputs_dir) if af3_inputs_dir else None,
         },
         "recommended_commands": {
-            "boltz_screen_1xM": f"cofoldkit run {af3_json or protein or 'receptor.json'} {out_p / 'cofold_out'} -b --ligands {ligands_csv} --no_server",
-            "consensus_batch": f"cofoldkit batch {batch_csv} {out_p / 'cofold_batch_out'} -bop --no_server",
+            "boltz_screen_1xM": f"cofoldkit run {receptor_arg} {out_p / 'cofold_out'} -b --ligands {ligands_csv} --no_server",
+            "consensus_1xM": f"cofoldkit run {receptor_arg} {out_p / 'cofold_consensus_out'} -bop --ligands {ligands_csv} --no_server",
+            "consensus_batch": f"cofoldkit batch {batch_csv} {out_p / 'cofold_batch_out'} -- -bop --no_server",
         },
     }
     (out_p / "cofold_export_manifest.json").write_text(
@@ -244,43 +474,320 @@ def export_for_cofoldkit(
     return manifest
 
 
-def _extract_ligand_mol_from_structure(path: Path) -> Chem.Mol | None:
-    """Read a ligand molecule from SDF or best non-polymer HETATM residue from CIF/PDB."""
-    if not path.is_file():
+def _parse_mmcif_atom_site(
+    path: Path,
+) -> tuple[
+    dict[tuple[str, str], np.ndarray],
+    dict[tuple[str, str, str], list[dict[str, Any]]],
+    list[str],
+]:
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    cols: list[str] = []
+    in_loop = False
+    in_atom_site = False
+    ca_coords: dict[tuple[str, str], np.ndarray] = {}
+    het_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    receptor_pdb_lines: list[str] = []
+    serial = 1
+
+    for raw in lines:
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s == "loop_":
+            in_loop = True
+            in_atom_site = False
+            cols = []
+            continue
+        if in_loop and s.startswith("_atom_site."):
+            in_atom_site = True
+            cols.append(s.split(".", 1)[1].strip())
+            continue
+        if in_loop and s.startswith("_"):
+            if in_atom_site:
+                in_atom_site = False
+            continue
+        if in_atom_site:
+            if s.startswith("data_") or s.startswith("save_") or s.startswith("stop_"):
+                in_atom_site = False
+                in_loop = False
+                continue
+            try:
+                toks = shlex.split(s)
+            except ValueError:
+                toks = s.split()
+            if len(toks) < len(cols):
+                continue
+            rec = dict(zip(cols, toks))
+            group = rec.get("group_PDB", "ATOM").upper()
+            atom_name = rec.get("label_atom_id") or rec.get("auth_atom_id") or ""
+            res_name = (
+                rec.get("label_comp_id") or rec.get("auth_comp_id") or "LIG"
+            ).upper()
+            chain = rec.get("auth_asym_id") or rec.get("label_asym_id") or "A"
+            resseq = rec.get("auth_seq_id") or rec.get("label_seq_id") or "1"
+            elem = (rec.get("type_symbol") or atom_name[:1] or "C").strip().upper()
+            if len(elem) == 2:
+                elem = elem[0] + elem[1].lower()
+            try:
+                x = float(rec["Cartn_x"])
+                y = float(rec["Cartn_y"])
+                z = float(rec["Cartn_z"])
+            except (KeyError, ValueError):
+                continue
+            if group == "ATOM":
+                if atom_name == "CA":
+                    ca_coords[(chain, str(resseq))] = np.array([x, y, z], dtype=float)
+                try:
+                    seq_int = int(resseq)
+                except ValueError:
+                    seq_int = 1
+                receptor_pdb_lines.append(
+                    f"ATOM  {serial:5d} {atom_name[:4]:^4s} {res_name[:3]:>3s} {chain[:1]:1s}{seq_int:4d}    "
+                    f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {elem:>2s}"
+                )
+                serial += 1
+            elif group == "HETATM":
+                if res_name in _WATER_AND_BUFFER_RESNAMES or elem.upper() in {"H", "D"}:
+                    continue
+                het_groups.setdefault((chain, str(resseq), res_name), []).append(
+                    {
+                        "atom_name": atom_name,
+                        "res_name": res_name,
+                        "chain": chain,
+                        "resseq": resseq,
+                        "elem": elem,
+                        "xyz": (x, y, z),
+                    }
+                )
+    return ca_coords, het_groups, receptor_pdb_lines
+
+
+def _parse_pdb_complex(
+    path: Path,
+) -> tuple[
+    dict[tuple[str, str], np.ndarray],
+    dict[tuple[str, str, str], list[dict[str, Any]]],
+    list[str],
+]:
+    ca_coords: dict[tuple[str, str], np.ndarray] = {}
+    het_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    receptor_pdb_lines: list[str] = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        rec_type = line[:6].strip()
+        if rec_type == "ATOM" and len(line) >= 54:
+            receptor_pdb_lines.append(line)
+            atom_name = line[12:16].strip()
+            chain = line[21:22].strip() or "A"
+            resseq = line[22:26].strip() or "1"
+            if atom_name == "CA":
+                try:
+                    x, y, z = float(line[30:38]), float(line[38:46]), float(line[46:54])
+                    ca_coords[(chain, resseq)] = np.array([x, y, z], dtype=float)
+                except ValueError:
+                    pass
+        elif rec_type == "HETATM" and len(line) >= 54:
+            res_name = line[17:20].strip().upper()
+            if res_name in _WATER_AND_BUFFER_RESNAMES:
+                continue
+            atom_name = line[12:16].strip()
+            chain = line[21:22].strip() or "L"
+            resseq = line[22:26].strip() or "1"
+            elem = line[76:78].strip() if len(line) >= 78 else ""
+            if not elem:
+                elem = "".join(c for c in atom_name if c.isalpha())[:1] or "C"
+            elem = (
+                (elem[0].upper() + elem[1].lower()) if len(elem) == 2 else elem.upper()
+            )
+            if elem.upper() in {"H", "D"}:
+                continue
+            try:
+                x, y, z = float(line[30:38]), float(line[38:46]), float(line[46:54])
+            except ValueError:
+                continue
+            het_groups.setdefault((chain, resseq, res_name), []).append(
+                {
+                    "atom_name": atom_name,
+                    "res_name": res_name,
+                    "chain": chain,
+                    "resseq": resseq,
+                    "elem": elem,
+                    "xyz": (x, y, z),
+                }
+            )
+    return ca_coords, het_groups, receptor_pdb_lines
+
+
+def _build_ligand_mol_from_het_atoms(
+    atoms: list[dict[str, Any]], ref_smiles: str | None = None
+) -> Chem.Mol | None:
+    if not atoms:
         return None
+    pdb_lines: list[str] = []
+    for i, a in enumerate(atoms, start=1):
+        x, y, z = a["xyz"]
+        pdb_lines.append(
+            f"HETATM{i:5d} {a['atom_name'][:4]:^4s} {a['res_name'][:3]:>3s} {a['chain'][:1]:1s}{1:4d}    "
+            f"{x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00          {a['elem']:>2s}"
+        )
+    pdb_lines.append("END")
+    pdb_block = "\n".join(pdb_lines) + "\n"
+    lig = Chem.MolFromPDBBlock(
+        pdb_block, sanitize=False, removeHs=False, proximityBonding=True
+    )
+    if lig is None:
+        return None
+    if ref_smiles:
+        ref = Chem.MolFromSmiles(ref_smiles)
+        if ref is not None:
+            ref_noh = Chem.RemoveHs(ref)
+            try:
+                assigned = AllChem.AssignBondOrdersFromTemplate(ref_noh, lig)
+                Chem.SanitizeMol(assigned)
+                Chem.AssignStereochemistryFrom3D(assigned)
+                return assigned
+            except Exception:
+                pass
+    try:
+        Chem.SanitizeMol(lig)
+        Chem.AssignStereochemistryFrom3D(lig)
+    except Exception:
+        pass
+    return lig
+
+
+def _extract_complex_and_ligand(
+    path: Path, ref_smiles: str | None = None
+) -> tuple[dict[tuple[str, str], np.ndarray], Chem.Mol | None, list[str]]:
+    if not path.is_file():
+        return {}, None, []
     ext = path.suffix.lower()
     if ext == ".sdf":
         sup = Chem.SDMolSupplier(str(path), removeHs=False)
         for m in sup:
             if m is not None:
-                return m
+                return {}, m, []
+        return {}, None, []
+    if ext in {".cif", ".mmcif"}:
+        ca, het_groups, rec_lines = _parse_mmcif_atom_site(path)
+    elif ext == ".pdb":
+        ca, het_groups, rec_lines = _parse_pdb_complex(path)
+    else:
+        return {}, None, []
+
+    if not het_groups:
+        return ca, None, rec_lines
+
+    target_hac: int | None = None
+    if ref_smiles:
+        rm = Chem.MolFromSmiles(ref_smiles)
+        if rm is not None:
+            target_hac = rm.GetNumHeavyAtoms()
+
+    if target_hac is not None:
+        best_atoms = min(
+            het_groups.values(),
+            key=lambda g: (abs(len(g) - target_hac), -len(g)),
+        )
+    else:
+        best_atoms = max(het_groups.values(), key=len)
+    lig_mol = _build_ligand_mol_from_het_atoms(best_atoms, ref_smiles=ref_smiles)
+    return ca, lig_mol, rec_lines
+
+
+def _extract_ligand_mol_from_structure(
+    path: Path, ref_smiles: str | None = None
+) -> Chem.Mol | None:
+    _, lig_mol, _ = _extract_complex_and_ligand(path, ref_smiles=ref_smiles)
+    return lig_mol
+
+
+def _kabsch_transform(
+    mobile: np.ndarray, target: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    c_mob = mobile.mean(axis=0)
+    c_tgt = target.mean(axis=0)
+    p = mobile - c_mob
+    q = target - c_tgt
+    h = p.T @ q
+    u, _s, vt = np.linalg.svd(h)
+    r = vt.T @ u.T
+    if np.linalg.det(r) < 0:
+        vt[-1, :] *= -1.0
+        r = vt.T @ u.T
+    t = c_tgt - c_mob @ r.T
+    return r, t
+
+
+def _nofit_symm_heavy_rmsd(
+    mol_ref: Chem.Mol, coords_ref: np.ndarray, mol_mob: Chem.Mol, coords_mob: np.ndarray
+) -> float | None:
+    if coords_ref.shape != coords_mob.shape or len(coords_ref) == 0:
         return None
-    if ext == ".pdb":
-        return Chem.MolFromPDBFile(str(path), removeHs=False)
+    matches = mol_ref.GetSubstructMatches(mol_mob, uniquify=False, maxMatches=2048)
+    if matches:
+        best = float("inf")
+        for match in matches:
+            diff = coords_ref[list(match)] - coords_mob
+            val = float(np.sqrt(np.mean(np.sum(diff * diff, axis=1))))
+            if val < best:
+                best = val
+        return best
+    elems_ref = [a.GetAtomicNum() for a in mol_ref.GetAtoms()]
+    elems_mob = [a.GetAtomicNum() for a in mol_mob.GetAtoms()]
+    if elems_ref == elems_mob:
+        diff = coords_ref - coords_mob
+        return float(np.sqrt(np.mean(np.sum(diff * diff, axis=1))))
     return None
 
 
-def _compute_consensus_rmsd(structure_paths: list[Path]) -> float | None:
-    """Compute mean pairwise symmetry-corrected heavy-atom RMSD across available 3D ligand structures."""
-    mols: list[Chem.Mol] = []
+def _compute_consensus_rmsd(
+    structure_paths: list[Path], *, ref_smiles: str | None = None
+) -> float | None:
+    """Compute mean pairwise pocket-frame symmetry-corrected NO-FIT heavy-atom RMSD."""
+    entries: list[tuple[dict[tuple[str, str], np.ndarray], Chem.Mol, np.ndarray]] = []
     for p in structure_paths:
-        m = _extract_ligand_mol_from_structure(p)
-        if m is not None:
-            try:
-                mols.append(Chem.RemoveHs(m))
-            except Exception:
-                mols.append(m)
-    if len(mols) < 2:
+        ca, m, _ = _extract_complex_and_ligand(p, ref_smiles=ref_smiles)
+        if m is None or m.GetNumConformers() == 0:
+            continue
+        try:
+            m_noh = Chem.RemoveHs(m)
+        except Exception:
+            m_noh = m
+        if m_noh.GetNumConformers() == 0 or m_noh.GetNumAtoms() == 0:
+            continue
+        conf = m_noh.GetConformer()
+        coords = np.array(
+            [list(conf.GetAtomPosition(k)) for k in range(m_noh.GetNumAtoms())],
+            dtype=float,
+        )
+        entries.append((ca, m_noh, coords))
+    if len(entries) < 2:
         return None
+
     rmsds: list[float] = []
-    for i in range(len(mols)):
-        for j in range(i + 1, len(mols)):
-            try:
-                if mols[i].GetNumAtoms() == mols[j].GetNumAtoms():
-                    val = float(rdMolAlign.GetBestRMS(mols[i], mols[j]))
-                    rmsds.append(val)
-            except Exception:
+    for i in range(len(entries)):
+        ca_i, mol_i, coords_i = entries[i]
+        for j in range(i + 1, len(entries)):
+            ca_j, mol_j, coords_j = entries[j]
+            if mol_i.GetNumAtoms() != mol_j.GetNumAtoms():
                 continue
+            aligned_coords_j = coords_j
+            shared_keys = sorted(set(ca_i.keys()) & set(ca_j.keys()))
+            if len(shared_keys) >= 4:
+                pocket_keys = [
+                    k
+                    for k in shared_keys
+                    if float(np.min(np.linalg.norm(coords_i - ca_i[k], axis=1))) <= 10.0
+                ]
+                align_keys = pocket_keys if len(pocket_keys) >= 6 else shared_keys
+                tgt = np.array([ca_i[k] for k in align_keys], dtype=float)
+                mob = np.array([ca_j[k] for k in align_keys], dtype=float)
+                r_mat, t_vec = _kabsch_transform(mob, tgt)
+                aligned_coords_j = coords_j @ r_mat.T + t_vec
+            val = _nofit_symm_heavy_rmsd(mol_i, coords_i, mol_j, aligned_coords_j)
+            if val is not None:
+                rmsds.append(val)
     return round(sum(rmsds) / len(rmsds), 3) if rmsds else None
 
 
@@ -290,13 +797,12 @@ def ingest_cofoldkit(
     *,
     run_posebusters: bool = True,
 ) -> tuple[int, dict[str, Any]]:
-    """Ingest CofoldKit batch_status.json and report.json outputs into FunnelKit registry with 3D QC."""
+    """Ingest CofoldKit batch_status.json and cofolding-report-v2 report.json outputs into FunnelKit registry with 3D QC."""
     src_path, df = _load_registry(source_path)
     cf_root = Path(cofold_dir).expanduser().resolve()
     if not cf_root.exists():
         raise FileNotFoundError(f"CofoldKit output path not found: {cf_root}")
 
-    report_files: list[Path] = []
     if cf_root.is_file() and cf_root.name.endswith(".json"):
         report_files = [cf_root]
     else:
@@ -333,6 +839,10 @@ def ingest_cofoldkit(
         for _, row in df.iterrows()
         if pd.notna(row.get("inchikey_27"))
     }
+    ref_smi_by_id = {
+        str(row["mol_idx"]): str(row.get("smiles_std") or row.get("smiles_raw") or "")
+        for _, row in df.iterrows()
+    }
 
     parsed_by_id: dict[str, dict[str, Any]] = {}
     burette_files: list[dict[str, Any]] = []
@@ -347,7 +857,8 @@ def ingest_cofoldkit(
         mol_id = str(
             rep.get("id") or rep.get("mol_idx") or rep.get("name") or rf.parent.name
         )
-        engines_raw = rep.get("engines") or rep.get("models") or {}
+        engines_raw = rep.get("engines") or rep.get("models")
+        samples_raw = rep.get("samples") or []
         engines_ok: list[str] = []
         engines_failed: list[str] = []
         aff_y_vals: list[float] = []
@@ -355,30 +866,30 @@ def ingest_cofoldkit(
         iptm_vals: list[float] = []
         ipsae_vals: list[float] = []
         struct_paths: list[Path] = []
-        sdf_paths: list[Path] = []
+        seen_structs: set[Path] = set()
         receptor_path: Path | None = None
 
         def _collect_metrics(
             src_dict: dict[str, Any],
             base_dir: Path,
-            aff_y_out: list[float],
-            aff_prob_out: list[float],
-            iptm_out: list[float],
-            ipsae_out: list[float],
-            structs_out: list[Path],
-            sdfs_out: list[Path],
+            y_out: list[float] = aff_y_vals,
+            ap_out: list[float] = aff_prob_vals,
+            iptm_out: list[float] = iptm_vals,
+            ipsae_out: list[float] = ipsae_vals,
+            seen_out: set[Path] = seen_structs,
+            structs_out: list[Path] = struct_paths,
         ) -> None:
             nonlocal receptor_path
             y = src_dict.get("affinity_pred_value")
             if y is not None:
                 try:
-                    aff_y_out.append(float(y))
+                    y_out.append(float(y))
                 except (TypeError, ValueError):
                     pass
             ap = src_dict.get("affinity_probability_binary")
             if ap is not None:
                 try:
-                    aff_prob_out.append(float(ap))
+                    ap_out.append(float(ap))
                 except (TypeError, ValueError):
                     pass
             for k, bucket in (
@@ -406,10 +917,9 @@ def ingest_cofoldkit(
                     p = Path(str(raw_p))
                     if not p.is_absolute():
                         p = (base_dir / p).resolve()
-                    if p.is_file():
+                    if p not in seen_out and p.is_file():
+                        seen_out.add(p)
                         structs_out.append(p)
-                        if p.suffix.lower() == ".sdf":
-                            sdfs_out.append(p)
             if src_dict.get("receptor_pdb") or src_dict.get("receptor_path"):
                 rp = Path(
                     str(src_dict.get("receptor_pdb") or src_dict.get("receptor_path"))
@@ -419,48 +929,61 @@ def ingest_cofoldkit(
                 if rp.is_file():
                     receptor_path = rp
 
-        _collect_metrics(
-            rep,
-            rf.parent,
-            aff_y_vals,
-            aff_prob_vals,
-            iptm_vals,
-            ipsae_vals,
-            struct_paths,
-            sdf_paths,
-        )
-        if isinstance(engines_raw, dict):
-            for eng_name, eng_data in engines_raw.items():
+        _collect_metrics(rep, rf.parent)
+
+        if isinstance(engines_raw, list):
+            for eng_data in engines_raw:
                 if not isinstance(eng_data, dict):
                     continue
+                eng_name = str(
+                    eng_data.get("engine") or eng_data.get("name") or "unknown"
+                )
                 st = str(eng_data.get("status", "ok")).lower()
                 if st in {"failed", "error", "timeout"}:
                     engines_failed.append(eng_name)
                 else:
                     engines_ok.append(eng_name)
-                    _collect_metrics(
-                        eng_data,
-                        rf.parent,
-                        aff_y_vals,
-                        aff_prob_vals,
-                        iptm_vals,
-                        ipsae_vals,
-                        struct_paths,
-                        sdf_paths,
-                    )
+                    _collect_metrics(eng_data, rf.parent)
+        elif isinstance(engines_raw, dict):
+            for eng_name, eng_data in engines_raw.items():
+                if not isinstance(eng_data, dict):
+                    continue
+                st = str(eng_data.get("status", "ok")).lower()
+                if st in {"failed", "error", "timeout"}:
+                    engines_failed.append(str(eng_name))
+                else:
+                    engines_ok.append(str(eng_name))
+                    _collect_metrics(eng_data, rf.parent)
 
-        # Boltz-2 affinity_pred_value y = log10(IC50 in uM): more negative = stronger => pIC50 = 6 - y
+        if isinstance(samples_raw, list):
+            for sample in samples_raw:
+                if not isinstance(sample, dict):
+                    continue
+                _collect_metrics(sample, rf.parent)
+                s_eng = str(sample.get("engine") or "").strip()
+                if s_eng and s_eng not in engines_ok and s_eng not in engines_failed:
+                    engines_ok.append(s_eng)
+
+        top_status = str(rep.get("status") or "").lower()
+        if top_status in {"failed", "error"} and not engines_failed:
+            engines_failed.append("report_failed")
+
         best_y = min(aff_y_vals) if aff_y_vals else None
         cofold_pic50 = round(6.0 - best_y, 3) if best_y is not None else None
         cofold_aff_prob = round(max(aff_prob_vals), 4) if aff_prob_vals else None
         cofold_iptm = round(max(iptm_vals), 4) if iptm_vals else None
         cofold_ipsae = round(max(ipsae_vals), 4) if ipsae_vals else None
-        consensus_rmsd = _compute_consensus_rmsd(sdf_paths)
+
+        ref_smi = ref_smi_by_id.get(mol_id) or None
+        consensus_rmsd = _compute_consensus_rmsd(struct_paths, ref_smiles=ref_smi)
 
         ik27_preserved: bool | None = None
         pb_pass: bool | None = None
-        if sdf_paths:
-            lig_mol = _extract_ligand_mol_from_structure(sdf_paths[0])
+        if struct_paths:
+            primary_p = struct_paths[0]
+            _ca, lig_mol, rec_pdb_lines = _extract_complex_and_ligand(
+                primary_p, ref_smiles=ref_smi
+            )
             if lig_mol is not None:
                 try:
                     pose_ik27 = Chem.MolToInchiKey(Chem.RemoveHs(lig_mol))
@@ -469,23 +992,44 @@ def ingest_cofoldkit(
                         ik27_preserved = pose_ik27 == expected_ik27
                 except Exception:
                     pass
-            if run_posebusters:
+            if run_posebusters and lig_mol is not None:
                 try:
                     from posebusters import PoseBusters
 
-                    mode = "dock" if receptor_path is not None else "mol"
-                    buster = PoseBusters(config=mode)
-                    res_df = (
-                        buster.bust([str(sdf_paths[0])], None, str(receptor_path))
-                        if mode == "dock"
-                        else buster.bust([str(sdf_paths[0])])
-                    )
-                    bool_cols = [c for c in res_df.columns if res_df[c].dtype == bool]
-                    pb_pass = (
-                        bool(res_df[bool_cols].all(axis=1).iloc[0])
-                        if bool_cols and len(res_df) > 0
-                        else None
-                    )
+                    with tempfile.TemporaryDirectory(prefix="funnelkit_pb_") as pb_tmp:
+                        if primary_p.suffix.lower() == ".sdf":
+                            lig_sdf_for_pb = primary_p
+                            rec_for_pb = receptor_path
+                        else:
+                            lig_sdf_for_pb = Path(pb_tmp) / "lig.sdf"
+                            w = Chem.SDWriter(str(lig_sdf_for_pb))
+                            w.write(lig_mol)
+                            w.close()
+                            if receptor_path is not None:
+                                rec_for_pb = receptor_path
+                            elif rec_pdb_lines:
+                                rec_for_pb = Path(pb_tmp) / "rec.pdb"
+                                rec_for_pb.write_text(
+                                    "\n".join(rec_pdb_lines) + "\nEND\n",
+                                    encoding="utf-8",
+                                )
+                            else:
+                                rec_for_pb = None
+                        mode = "dock" if rec_for_pb is not None else "mol"
+                        buster = PoseBusters(config=mode)
+                        res_df = (
+                            buster.bust([str(lig_sdf_for_pb)], None, str(rec_for_pb))
+                            if mode == "dock"
+                            else buster.bust([str(lig_sdf_for_pb)])
+                        )
+                        bool_cols = [
+                            c for c in res_df.columns if res_df[c].dtype == bool
+                        ]
+                        pb_pass = (
+                            bool(res_df[bool_cols].all(axis=1).iloc[0])
+                            if bool_cols and len(res_df) > 0
+                            else None
+                        )
                 except Exception:
                     pb_pass = None
 
@@ -560,7 +1104,6 @@ def ingest_cofoldkit(
             .map(lambda k, c=col: parsed_by_id.get(k, {}).get(c))
         )
 
-    # Compute predicted LE and LLE from cofold_pic50
     cofold_le: list[float | None] = []
     cofold_lle: list[float | None] = []
     for _, row in out.iterrows():
@@ -662,6 +1205,11 @@ def export_for_retrokit(
             if pd.notna(row.get("in_stock_exact"))
             else False
         )
+        pep_len = (
+            int(row.get("peptide_chain_length") or 0)
+            if pd.notna(row.get("peptide_chain_length"))
+            else 0
+        )
 
         if in_stock_exact and not include_in_stock:
             in_stock_skipped.append(mid)
@@ -671,6 +1219,7 @@ def export_for_retrokit(
                 {
                     "mol_idx": mid,
                     "smiles": smi,
+                    "vector_smiles": smi,
                     "route": "SPPS",
                     "note": "Bypassed small-molecule CASP; route directly to SPPS.",
                 }
@@ -686,6 +1235,26 @@ def export_for_retrokit(
             rlt_stripped_notes.append(
                 {"mol_idx": mid, "vector_smiles": vec_smi, "note": note}
             )
+            vec_mol = Chem.MolFromSmiles(vec_smi) if vec_smi else None
+            vec_mod = detect_modality(vec_mol) if vec_mol is not None else None
+            if pep_len >= 3 or (
+                vec_mod is not None
+                and (
+                    vec_mod.peptide_chain_length >= 3
+                    or vec_mod.primary_modality == "peptide"
+                )
+            ):
+                spps_rows.append(
+                    {
+                        "mol_idx": mid,
+                        "smiles": smi,
+                        "vector_smiles": vec_smi,
+                        "route": "SPPS + late-stage chelator conjugation",
+                        "note": f"Peptide RLT conjugate bypassed small-molecule CASP ({note}).",
+                    }
+                )
+                continue
+
         if (
             mod == "covalent"
             and pd.notna(row.get("warhead_matched"))
@@ -701,7 +1270,7 @@ def export_for_retrokit(
             "engine": engine,
             "max_transforms": int(max_transforms),
             "time_limit": int(time_limit),
-            "stocks": list(stocks or ["bldpharm", "public_catalogues"]),
+            "stocks": list(stocks or ["bld", "public_catalogues"]),
             "inventory_smiles": list(cro_inventory_smiles or []),
             "solved_only": True,
             "fallback_engines": ["aizynthfinder"] if engine == "retrochimera" else [],
@@ -729,12 +1298,28 @@ def export_for_retrokit(
         "  echo 'ERROR: RetroKit Docker CASP cannot run on molab/colab/kaggle pools.' >&2",
         "  exit 1",
         "fi",
+        'RETROKIT_BIN="${RETROKIT_BIN:-retrokit}"',
+        'PRECEDENTS_DB="${RETROKIT_PRECEDENTS_DB:-/mnt/ligandpro/shared_storage/retrokit-releases/2026-12-12/precedents/ord_uspto.sqlite}"',
+        'CHECK_IMAGE="${RETROKIT_CHECK_IMAGE:-retrokit-reaction-checks:latest}"',
         f'SPECS_DIR="{specs_dir}"',
         f'OUT_DIR="{out_p / "reports"}"',
         'mkdir -p "$OUT_DIR"',
-        'echo "Ready to run RetroKit Docker CASP + postprocess (--precedents) + check (--image) for $(ls -1 "$SPECS_DIR"/*.yaml 2>/dev/null | wc -l) specs."',
+        'for spec in "$SPECS_DIR"/*.yaml; do',
+        '  [[ -f "$spec" ]] || continue',
+        '  name="$(basename "$spec" .yaml)"',
+        '  target_dir="$OUT_DIR/$name"',
+        '  mkdir -p "$target_dir"',
+        '  "$RETROKIT_BIN" plan "$spec" --out "$target_dir/routes.json"',
+        '  "$RETROKIT_BIN" postprocess "$target_dir/routes.json" --precedents "$PRECEDENTS_DB" --out "$target_dir/routes_scored.json"',
+        '  "$RETROKIT_BIN" check "$target_dir/routes_scored.json" --image "$CHECK_IMAGE" --out "$target_dir/routes_checked.json"',
+        '  "$RETROKIT_BIN" report "$target_dir/routes_checked.json" --out "$target_dir/report.json"',
+        "done",
     ]
     batch_script.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
+    try:
+        batch_script.chmod(0o755)
+    except OSError:
+        pass
 
     manifest = {
         "target_tool": "retrokit",
@@ -768,6 +1353,7 @@ def ingest_retrokit(
         raise FileNotFoundError(f"RetroKit report path not found: {rk_p}")
 
     report_files = [rk_p] if rk_p.is_file() else sorted(rk_p.rglob("*.json"))
+    mol_id_set = set(df["mol_idx"].astype(str))
     smi_to_id: dict[str, str] = {}
     ik27_to_id: dict[str, str] = {}
     for _, row in df.iterrows():
@@ -777,6 +1363,17 @@ def ingest_retrokit(
             smi_to_id[smi] = mid
         if pd.notna(row.get("inchikey_27")):
             ik27_to_id[str(row["inchikey_27"])] = mid
+        mod = str(row.get("modality") or "").lower()
+        if mod in {"rlt_chelator", "rlt-chelator", "organometallic"} and smi:
+            vec_smi, _note = strip_rlt_chelator_to_vector(smi)
+            if vec_smi and vec_smi != smi:
+                smi_to_id.setdefault(vec_smi, mid)
+                vm = Chem.MolFromSmiles(vec_smi)
+                if vm is not None:
+                    try:
+                        ik27_to_id.setdefault(Chem.MolToInchiKey(vm), mid)
+                    except Exception:
+                        pass
 
     parsed_by_id: dict[str, dict[str, Any]] = {}
     silent_failures: list[dict[str, Any]] = []
@@ -798,7 +1395,7 @@ def ingest_retrokit(
         mol_id: str | None = None
         if isinstance(doc.get("parameters"), dict) and doc["parameters"].get("name"):
             cand = str(doc["parameters"]["name"])
-            if cand in set(df["mol_idx"].astype(str)):
+            if cand in mol_id_set:
                 mol_id = cand
         if mol_id is None and target_smi:
             t_mol = Chem.MolFromSmiles(str(target_smi))
@@ -806,8 +1403,10 @@ def ingest_retrokit(
                 t_can = Chem.MolToSmiles(t_mol, isomericSmiles=True, canonical=True)
                 t_ik = Chem.MolToInchiKey(t_mol)
                 mol_id = smi_to_id.get(t_can) or ik27_to_id.get(t_ik)
-        if mol_id is None and rf.stem in set(df["mol_idx"].astype(str)):
+        if mol_id is None and rf.stem in mol_id_set:
             mol_id = rf.stem
+        if mol_id is None and rf.parent.name in mol_id_set:
+            mol_id = rf.parent.name
         if mol_id is None:
             continue
 
@@ -836,7 +1435,8 @@ def ingest_retrokit(
         rt_pass_count = sum(
             int(v)
             for k, v in round_trip.items()
-            if str(k).lower() in {"pass", "passed", "ok", "exact", "verified"}
+            if str(k).lower()
+            in {"pass", "passed", "ok", "exact", "verified", "confirmed"}
         )
         rt_total = sum(int(v) for v in round_trip.values())
         parsed_by_id[mol_id] = {

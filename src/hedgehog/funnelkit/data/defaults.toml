@@ -9,7 +9,7 @@
 [paths]
 stock_dir = "/mnt/ligandpro/shared_storage/retrokit-releases/2026-12-12/stocks"
 buyables_sqlite = "/mnt/ligandpro/shared_storage/retrokit-releases/2026-12-12/buyables/catalogue.sqlite"
-admetforge_catalog = "/mnt/ligandpro/shared_storage/admetforge/catalogs"
+admetforge_catalog = "/mnt/ligandpro/shared_storage/admetforge/catalogs/admetforge-predictor-v2-commercial"
 fleet_bin_dir = "/mnt/ligandpro/fleet-bin"
 
 [tools]

@@ -16,28 +16,92 @@ from rdkit import Chem
 from hedgehog.funnelkit.medchem_scores import compute_cns_mpo
 from hedgehog.funnelkit.settings import FunnelKitSettings
 
-# Compact route/modality-specific endpoint panels & target windows for predict-kit v2.
+# Compact route/modality-specific endpoint panels & target windows verified against
+# ADMETForge predictor-v2 commercial-clean catalog (admetforge-predictor-v2-commercial).
 ADMET_PANELS_BY_ROUTE: dict[str, dict[str, tuple[float | None, float | None]]] = {
     "oral": {
-        "logd_7_4": (0.0, 3.5),
-        "solubility_aqsoldb": (-5.0, None),
-        "clearance_microsome_hlm": (None, 50.0),
-        "herg": (None, 0.5),
-        "cyp3a4_inhibition": (None, 0.5),
+        "openadmet_expansionrx__logd": (0.0, 3.5),
+        "solprop_aqueous_solubility_298k": (-5.0, None),
+        "biogen_hlm_clint": (None, 1.7),  # log10(mL/min/kg) <= 1.7 (~50 mL/min/kg)
+        "unitox_cardiotoxicity": (None, 0.5),
+        "pharmabench_ames_cc0": (None, 0.5),
     },
     "cns": {
-        "logd_7_4": (1.0, 3.5),
-        "bbb_martins": (0.5, None),
-        "pgp_broccatelli": (None, 0.5),
-        "clearance_microsome_hlm": (None, 40.0),
-        "herg": (None, 0.5),
+        "openadmet_expansionrx__logd": (1.0, 3.5),
+        "b3db_full_bbb_cls": (0.5, None),
+        "biogen_mdr1_mdck_er": (None, 0.48),  # log10(ER) <= 0.48 (ER <= 3.0)
+        "biogen_hlm_clint": (None, 1.6),  # log10(mL/min/kg) <= 1.6 (~40 mL/min/kg)
+        "unitox_cardiotoxicity": (None, 0.5),
     },
     "iv": {
-        "solubility_aqsoldb": (-4.5, None),
-        "herg": (None, 0.5),
-        "cyp3a4_inhibition": (None, 0.5),
+        "solprop_aqueous_solubility_298k": (-4.5, None),
+        "unitox_cardiotoxicity": (None, 0.5),
+        "pharmabench_ames_cc0": (None, 0.5),
     },
 }
+
+# Fallback windows for alternative / legacy / research-nc endpoint IDs when explicitly requested
+_ENDPOINT_WINDOW_ALIASES: dict[str, tuple[float | None, float | None]] = {
+    "logd_7_4": (0.0, 3.5),
+    "logd": (0.0, 3.5),
+    "merck_logd_ph_74": (0.0, 3.5),
+    "pharmabench_logd_cc0": (0.0, 3.5),
+    "openadmet_asap_polaris__logd": (0.0, 3.5),
+    "solubility_aqsoldb": (-5.0, None),
+    "merck_kinetic_logsaq": (-5.0, None),
+    "biogen_solubility_ph68": (1.0, None),
+    "clearance_microsome_hlm": (None, 50.0),
+    "openadmet_expansionrx__hlm_clint": (None, 1.7),
+    "herg": (None, 0.5),
+    "cyp3a4_inhibition": (None, 0.5),
+    "cyp3a4_veith": (None, 0.5),
+    "bbb_martins": (0.5, None),
+    "pharmabench_bbb_cc0": (0.5, None),
+    "pgp_broccatelli": (None, 0.5),
+    "ames": (None, 0.5),
+}
+
+_BINARY_ENDPOINT_HINTS: frozenset[str] = frozenset(
+    {
+        "herg",
+        "unitox_cardiotoxicity",
+        "pharmabench_ames_cc0",
+        "ames",
+        "b3db_full_bbb_cls",
+        "bbb_martins",
+        "pharmabench_bbb_cc0",
+        "pgp_broccatelli",
+        "cyp3a4_inhibition",
+        "cyp3a4_veith",
+        "tdc_cyp1a2_veith",
+        "tdc_cyp2c19_veith",
+    }
+)
+
+_HIGH_CONF_TOX_ENDPOINTS: frozenset[str] = frozenset(
+    {
+        "herg",
+        "unitox_cardiotoxicity",
+        "pharmabench_ames_cc0",
+        "ames",
+    }
+)
+
+
+def _is_ood_zone(zone: str | None) -> bool:
+    if not zone:
+        return False
+    z = str(zone).strip().lower()
+    if z in {"id", "in-domain", "in_domain", "in domain"}:
+        return False
+    return "ood" in z or "out" in z or z in {"far", "high", "invalid"}
+
+
+def _is_in_domain_zone(zone: str | None) -> bool:
+    if zone is None:
+        return True
+    z = str(zone).strip().lower()
+    return z in {"", "id", "in-domain", "in_domain", "in domain"}
 
 
 def classify_ood_2x2(
@@ -76,13 +140,7 @@ def classify_ood_2x2(
     in_high = window_high is None or point_prediction <= window_high
     in_window = bool(in_low and in_high)
     if ood_zone is not None:
-        is_ood = str(ood_zone).strip().lower() in {
-            "out-of-domain",
-            "out_of_domain",
-            "ood",
-            "far",
-            "high",
-        }
+        is_ood = _is_ood_zone(ood_zone)
     else:
         is_ood = bool(ood_distance is not None and ood_distance >= ood_threshold)
 
@@ -113,10 +171,19 @@ def estimate_prob_in_window(
     window_low: float | None,
     window_high: float | None,
     confidence: float = 0.90,
+    *,
+    is_binary: bool = False,
 ) -> float | None:
-    """Estimate calibrated probability-in-window from point prediction and conformal interval (default 90%)."""
+    """Estimate calibrated probability-in-window from point prediction and conformal interval (or Bernoulli probability)."""
     if point is None:
         return None
+    if is_binary:
+        p = max(0.0, min(1.0, float(point)))
+        if window_low is not None and window_high is None:
+            return round(p, 4)
+        if window_low is None and window_high is not None:
+            return round(1.0 - p, 4)
+        return round(p, 4)
     if (
         interval_low is not None
         and interval_high is not None
@@ -135,6 +202,30 @@ def estimate_prob_in_window(
     return max(0.0, min(1.0, p_high - p_low))
 
 
+def _row_mol_id(row: dict[str, Any], fallback_idx: int) -> str:
+    for key in ("row_id", "mol_id", "mol_idx", "id"):
+        val = row.get(key)
+        if val is not None and str(val).strip() != "":
+            return str(val)
+    return str(fallback_idx)
+
+
+def _worst_ood_zone(zones: list[str]) -> str | None:
+    if not zones:
+        return None
+    lows = [(z, z.strip().lower()) for z in zones]
+    for z, zl in lows:
+        if "severe" in zl or zl == "invalid":
+            return z
+    for z, zl in lows:
+        if "near" in zl or "out" in zl or "ood" in zl:
+            return z
+    for z, zl in lows:
+        if zl == "unknown":
+            return z
+    return zones[0]
+
+
 def _parse_predict_kit_rows(
     rows: list[dict[str, Any]],
     windows: dict[str, tuple[float | None, float | None]],
@@ -142,7 +233,7 @@ def _parse_predict_kit_rows(
     """Aggregate per-(molecule, endpoint) predict-kit v2 rows into per-molecule summaries."""
     grouped: dict[str, list[dict[str, Any]]] = {}
     for idx, row in enumerate(rows):
-        mol_id = str(row.get("mol_id") or row.get("mol_idx") or row.get("id") or idx)
+        mol_id = _row_mol_id(row, idx)
         grouped.setdefault(mol_id, []).append(row)
 
     out: dict[str, dict[str, Any]] = {}
@@ -158,21 +249,25 @@ def _parse_predict_kit_rows(
         logd_hi: float | None = None
         logd_zone: str | None = None
         logd_abstain = False
+        logd_window: tuple[float | None, float | None] | None = None
         any_abstain = False
         any_in_domain_tox = False
 
         for r in items:
             ep = str(r.get("endpoint_id") or r.get("endpoint") or "").lower()
             pred = r.get("prediction")
+            if pred is None and "calibrated_probability" in r:
+                pred = r.get("calibrated_probability")
             if pred is None and "logd74" in r:
                 pred = r.get("logd74")
-                ep = "logd_7_4"
+                ep = "openadmet_expansionrx__logd"
             lo90 = r.get("lower_90")
             hi90 = r.get("upper_90")
             abstain = bool(r.get("abstain", False))
             zone = r.get("ood_zone")
             gate = r.get("ood_routing_gate")
             shift = r.get("batch_shift_status")
+            task_type = str(r.get("task_type") or "").strip().lower()
             if r.get("release_id") and ep:
                 releases[ep] = str(r["release_id"])
             if zone:
@@ -189,10 +284,19 @@ def _parse_predict_kit_rows(
                 if r.get("abstention_reason"):
                     abstain_reasons.append(f"{ep}:{r['abstention_reason']}")
 
-            win = windows.get(ep)
+            win = windows.get(ep) or _ENDPOINT_WINDOW_ALIASES.get(ep)
+            is_binary = (
+                task_type in {"binary_classification", "classification", "binary"}
+                or (r.get("calibrated_probability") is not None)
+                or (ep in _BINARY_ENDPOINT_HINTS and lo90 is None and hi90 is None)
+            )
             if pred is not None and not abstain:
                 try:
-                    pf = float(pred)
+                    pf = float(
+                        r.get("calibrated_probability")
+                        if is_binary and r.get("calibrated_probability") is not None
+                        else pred
+                    )
                 except (TypeError, ValueError):
                     pf = None
                 if pf is not None:
@@ -202,6 +306,7 @@ def _parse_predict_kit_rows(
                         logd_hi = float(hi90) if hi90 is not None else None
                         logd_zone = str(zone) if zone else None
                         logd_abstain = abstain
+                        logd_window = win
                     if win is not None:
                         p_win = estimate_prob_in_window(
                             pf,
@@ -210,13 +315,14 @@ def _parse_predict_kit_rows(
                             win[0],
                             win[1],
                             confidence=0.90,
+                            is_binary=is_binary,
                         )
                         if p_win is not None:
                             probs.append(p_win)
                     if (
-                        ep == "herg"
+                        ep in _HIGH_CONF_TOX_ENDPOINTS
                         and pf >= 0.7
-                        and str(zone or "").lower() in {"in-domain", "in_domain", ""}
+                        and _is_in_domain_zone(zone)
                     ):
                         any_in_domain_tox = True
 
@@ -226,18 +332,19 @@ def _parse_predict_kit_rows(
             if any(s.lower() == "shifted" for s in shift_statuses)
             else (shift_statuses[0] if shift_statuses else None)
         )
-        worst_zone = (
-            "Out-of-Domain"
-            if any("out" in z.lower() for z in ood_zones)
-            else (ood_zones[0] if ood_zones else None)
+        worst_zone = _worst_ood_zone(ood_zones)
+        default_logd_win = (
+            logd_window
+            or windows.get("openadmet_expansionrx__logd")
+            or windows.get("logd_7_4")
+            or (0.0, 3.5)
         )
-        win_logd = windows.get("logd_7_4", (0.0, 3.5))
         c2x2 = classify_ood_2x2(
             point_prediction=logd_val if logd_val is not None else mean_prob,
-            window_low=win_logd[0] if logd_val is not None else 0.5,
-            window_high=win_logd[1] if logd_val is not None else 1.0,
+            window_low=default_logd_win[0] if logd_val is not None else 0.5,
+            window_high=default_logd_win[1] if logd_val is not None else 1.0,
             prob_in_window=mean_prob,
-            ood_zone=logd_zone or worst_zone,
+            ood_zone=worst_zone or logd_zone,
             abstain=logd_abstain or (any_abstain and not probs),
             batch_shift_status=shift_flag,
         )
@@ -301,14 +408,21 @@ def apply_admetforge_predictions(
         "rlt-chelator",
     }
 
-    # Refine CNS MPO and GSK PFI using real ADMETForge logD7.4 wherever available
+    # Refine CNS MPO, GSK PFI, and PFI risk tier using real ADMETForge logD7.4 wherever available
     if "admet_logd74" in out.columns and "n_arom_rings" in out.columns:
         for idx, row in out.iterrows():
             ld = row.get("admet_logd74")
             if pd.notna(ld):
                 ld_f = float(ld)
                 if pd.notna(row.get("n_arom_rings")):
-                    out.at[idx, "pfi"] = round(ld_f + float(row["n_arom_rings"]), 3)
+                    pfi_val = round(ld_f + float(row["n_arom_rings"]), 3)
+                    out.at[idx, "pfi"] = pfi_val
+                    if "pfi_risk_tier" in out.columns:
+                        out.at[idx, "pfi_risk_tier"] = (
+                            "low"
+                            if pfi_val < 5.0
+                            else ("moderate" if pfi_val <= 7.0 else "high")
+                        )
                 if all(pd.notna(row.get(k)) for k in ("mw", "clogp", "tpsa", "hbd")):
                     out.at[idx, "cns_mpo"] = compute_cns_mpo(
                         mw=float(row["mw"]),
@@ -460,9 +574,9 @@ def run_admetforge_crosscheck(
                 df, rows, route=route, modality=modality
             )
             n_ood = int(
-                (
-                    out_df["admet_ood_zone"].astype(str).str.lower().str.contains("out")
-                ).sum()
+                out_df["admet_ood_zone"]
+                .map(lambda z: _is_ood_zone(z if pd.notna(z) else None))
+                .sum()
             )
             n_abstain = int(out_df["admet_abstain"].fillna(False).astype(bool).sum())
             n_shift = int(
@@ -478,12 +592,7 @@ def run_admetforge_crosscheck(
                 "mode": "predict-kit-v2" if predict_kit_exe else "legacy-panel-predict",
                 "commercial_only": commercial_only,
                 "endpoints": req_endpoints,
-                "n_scored": len(
-                    {
-                        str(r.get("mol_id") or r.get("mol_idx") or r.get("id"))
-                        for r in rows
-                    }
-                ),
+                "n_scored": len({_row_mol_id(r, i) for i, r in enumerate(rows)}),
                 "n_out_of_domain": n_ood,
                 "n_abstained": n_abstain,
                 "n_batch_shifted": n_shift,

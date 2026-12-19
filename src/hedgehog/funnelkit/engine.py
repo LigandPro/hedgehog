@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from rdkit import Chem
+from rdkit import Chem, RDLogger
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from hedgehog.funnelkit import __version__
@@ -50,6 +50,8 @@ from hedgehog.funnelkit.stock import (
     compute_inchikeys,
 )
 
+RDLogger.DisableLog("rdApp.info")
+
 MANIFEST_SCHEMA_VERSION = "2.0.0"
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -60,6 +62,8 @@ _APPROVED_DRUGS_PATH = (
 )
 
 _LARGEST_FRAG = rdMolStandardize.LargestFragmentChooser()
+_UNCHARGER = rdMolStandardize.Uncharger()
+_AZIDE_YNE_SMARTS = Chem.MolFromSmarts("[#6][NX2-][NX2+]#[NX1]")
 _NORMALIZER = rdMolStandardize.Normalizer()
 _REIONIZER = rdMolStandardize.Reionizer()
 _METAL_DISCONNECTOR = rdMolStandardize.MetalDisconnector()
@@ -237,6 +241,20 @@ def standardize_molecule(
             mol = _REIONIZER.reionize(mol)
             if keep_largest_fragment and len(Chem.GetMolFrags(mol)) > 1:
                 mol = _LARGEST_FRAG.choose(mol)
+            mol = _UNCHARGER.uncharge(mol)
+        if _AZIDE_YNE_SMARTS is not None and mol.HasSubstructMatch(_AZIDE_YNE_SMARTS):
+            rw = Chem.RWMol(mol)
+            for match in mol.GetSubstructMatches(_AZIDE_YNE_SMARTS):
+                _, n1, n2, n3 = match
+                rw.GetAtomWithIdx(n1).SetFormalCharge(0)
+                rw.GetAtomWithIdx(n2).SetFormalCharge(1)
+                rw.GetAtomWithIdx(n3).SetFormalCharge(-1)
+                b12 = rw.GetBondBetweenAtoms(n1, n2)
+                b23 = rw.GetBondBetweenAtoms(n2, n3)
+                if b12 is not None and b23 is not None:
+                    b12.SetBondType(Chem.BondType.DOUBLE)
+                    b23.SetBondType(Chem.BondType.DOUBLE)
+            mol = rw.GetMol()
         Chem.SanitizeMol(mol)
         std_smi = Chem.MolToSmiles(mol, isomericSmiles=True, canonical=True)
         return mol, std_smi, None
@@ -1056,7 +1074,9 @@ def run_funnel(
             "modern_families": ";".join(modern["design_families"]),
             "modern_motif_count": len(modern.get("design_motifs") or []),
             "topology_key": modern["topology_key"],
-            "in_stock_exact": st["in_stock_exact"],
+            "in_stock_exact": bool(
+                st["in_stock_exact"] or (pr["offer_count"] or 0) > 0
+            ),
             "in_stock_connectivity": st["in_stock_connectivity"],
             "in_stock_core": st["in_stock_core"],
             "stock_sources": ";".join(st["stock_sources"]),
@@ -1099,6 +1119,17 @@ def run_funnel(
                 modality=policy.modality,
                 commercial_only=policy.commercial_only,
             )
+            if rep.get("status") == "ok" and "admet_logd74" in df.columns:
+                # Recompute composite_score after ADMETForge updates PFI / CNS MPO
+                new_scores: list[float] = []
+                for _, r_row in df.iterrows():
+                    if bool(r_row.get("survived", False)):
+                        new_scores.append(
+                            _compute_composite_score(r_row.to_dict(), policy)
+                        )
+                    else:
+                        new_scores.append(0.0)
+                df["composite_score"] = new_scores
             crosscheck_reports.append(rep)
             if rep.get("status") == "degraded":
                 degraded_oracles.append("admetforge")
@@ -1253,14 +1284,13 @@ def _load_approved_drugs_reference(
     if not _APPROVED_DRUGS_PATH.is_file():
         return []
     payload = json.loads(_APPROVED_DRUGS_PATH.read_text(encoding="utf-8"))
-    drugs = payload.get("drugs", [])
-    filtered = [
-        d
-        for d in drugs
-        if (not modality or d.get("modality") == modality)
-        and (not route or route == "oral" or d.get("route") == route)
-    ]
-    return filtered if len(filtered) >= 4 else drugs
+    drugs = payload.get("drugs", []) if isinstance(payload, dict) else payload
+    mod_matched = [d for d in drugs if not modality or d.get("modality") == modality]
+    if route and route != "oral":
+        exact = [d for d in mod_matched if d.get("route") == route]
+        if len(exact) >= 2:
+            return exact
+    return mod_matched
 
 
 def calibrate_preset(
@@ -1445,13 +1475,21 @@ def calibrate_preset(
         "actives": actives_report,
         "decoys": decoys_report,
         "approved_drugs_benchmark": {
+            "benchmark_status": "ok"
+            if len(fda_recs) >= 4
+            else "insufficient_reference_set",
             "reference_count": len(fda_recs),
             "modality": policy.modality,
             "route": policy.route,
-            "survival_rate": fda_eval["survival_rate"],
-            "overall_fpr": fda_eval["rejection_rate"],
-            "rule_fpr": fda_rule_fpr,
-            "unique_kills_by_rule": fda_eval["unique_kills_by_rule"],
+            "survival_rate": fda_eval["survival_rate"] if len(fda_recs) >= 4 else None,
+            "overall_fpr": fda_eval["rejection_rate"] if len(fda_recs) >= 4 else None,
+            "rule_fpr": fda_rule_fpr if len(fda_recs) >= 4 else [],
+            "unique_kills_by_rule": fda_eval["unique_kills_by_rule"]
+            if len(fda_recs) >= 4
+            else [],
+            "sample_rejected": fda_eval["sample_rejected"]
+            if len(fda_recs) >= 4
+            else [],
         },
         "enrichment_ratio": None if enrichment == float("inf") else enrichment,
         "enrichment_infinite": enrichment == float("inf"),

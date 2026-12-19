@@ -9,8 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from rdkit import Chem
+from rdkit import Chem, rdBase
+from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.Scaffolds import MurckoScaffold
+
+_STOCK_TAUT_ENUM = rdMolStandardize.TautomerEnumerator()
+_STOCK_TAUT_ENUM.SetMaxTautomers(16)
 
 
 def compute_inchikeys(
@@ -274,7 +278,29 @@ class StockCatalogIndex:
         if not has_db or not canonical_isomeric_smiles:
             return results
 
-        unique_smiles = sorted({s for s in canonical_isomeric_smiles if s})
+        taut_by_idx: dict[int, list[str]] = {}
+        all_query_smiles: set[str] = set()
+        with rdBase.BlockLogs():
+            for idx, smi in enumerate(canonical_isomeric_smiles):
+                if not smi:
+                    continue
+                cands = [smi]
+                all_query_smiles.add(smi)
+                m = Chem.MolFromSmiles(smi)
+                if m is not None:
+                    try:
+                        canon_t = _STOCK_TAUT_ENUM.Canonicalize(m)
+                        tsmi = Chem.MolToSmiles(
+                            canon_t, canonical=True, isomericSmiles=True
+                        )
+                        if tsmi and tsmi != smi:
+                            cands.append(tsmi)
+                            all_query_smiles.add(tsmi)
+                    except Exception:
+                        pass
+                taut_by_idx[idx] = cands
+
+        unique_smiles = sorted(all_query_smiles)
         if not unique_smiles:
             return results
 
@@ -319,9 +345,14 @@ class StockCatalogIndex:
             conn.close()
 
         for idx, smi in enumerate(canonical_isomeric_smiles):
-            if not smi or smi not in offers_by_smiles:
+            if not smi:
                 continue
-            offers = offers_by_smiles[smi]
+            offers: list[tuple[float | None, str, str]] = []
+            for cand in taut_by_idx.get(idx, [smi]):
+                if cand in offers_by_smiles:
+                    offers.extend(offers_by_smiles[cand])
+            if not offers:
+                continue
             priced = [o for o in offers if o[0] is not None]
             sources = sorted({o[2] for o in offers if o[2]})
             if priced:

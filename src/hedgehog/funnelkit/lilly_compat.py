@@ -36,7 +36,11 @@ _LILLY_COMPAT_RULES: tuple[LillyCompatRule, ...] = (
         "acid_azide", "[CX3](=[OX1])[NX2]=[NX2+]=[NX1-]", 200, True, "energetic"
     ),
     LillyCompatRule(
-        "organic_azide", "[#6][NX2]=[NX2+]=[NX1-]", 160, False, "energetic"
+        "organic_azide",
+        "[$([#6][NX2]=[NX2+]=[NX1-]),$([#6][NX2-][NX2+]#[NX1])]",
+        160,
+        False,
+        "energetic",
     ),
     LillyCompatRule("diazo", "[#6]=[NX2+]=[NX1-]", 200, True, "energetic"),
     LillyCompatRule("peroxide", "[OX2][OX2]", 200, True, "unstable"),
@@ -55,7 +59,7 @@ _LILLY_COMPAT_RULES: tuple[LillyCompatRule, ...] = (
     LillyCompatRule("aldehyde", "[CX3H1](=O)[#6]", 100, False, "electrophile"),
     LillyCompatRule(
         "michael_acceptor_enone",
-        "[#6]=[#6][CX3](=[OX1])[#6,#7,#8]",
+        "[#6;!$([#6;r6](-[#7;r6])=[#6;r6])]=[#6][CX3](=[OX1])[#6,#7,#8]",
         100,
         False,
         "electrophile",
@@ -191,6 +195,8 @@ def resolve_lilly_backend(requested: str = "auto") -> str:
 def score_mol_lilly_compat(
     mol: Chem.Mol | None,
     demerit_cutoff: int = 160,
+    *,
+    exempt_atoms: set[int] | None = None,
 ) -> dict[str, Any]:
     """Score one RDKit Mol using the cross-platform Lilly-compatible SMARTS ruleset."""
     if mol is None:
@@ -224,6 +230,8 @@ def score_mol_lilly_compat(
 
     for rule, pattern in _get_compiled_rules():
         matches = mol.GetSubstructMatches(pattern)
+        if exempt_atoms:
+            matches = tuple(m for m in matches if not set(m).issubset(exempt_atoms))
         if not matches:
             continue
         count = len(matches)
