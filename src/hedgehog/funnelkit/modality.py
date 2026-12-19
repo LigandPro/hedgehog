@@ -7,17 +7,18 @@ from dataclasses import dataclass
 from typing import Any
 
 from rdkit import Chem
-from rdkit.Chem import Descriptors
+from rdkit.Chem import Crippen, Descriptors, rdMolDescriptors
 
 WARHEAD_SMARTS: dict[str, str] = {
-    "acrylamide": "[CH2]=[CH][CX3](=[OX1])[NX3]",
+    "acrylamide": "[CX3;H2,H1]=[CX3;!$([CX3]=O)][CX3](=[OX1])[NX3]",
     "methacrylamide": "[CH2]=C([CH3])[CX3](=[OX1])[NX3]",
-    "propiolamide": "[CH]#[C][CX3](=[OX1])[NX3]",
+    "propiolamide": "[#6]#[#6][CX3](=[OX1])[NX3]",
     "chloroacetamide": "[Cl][CH2][CX3](=[OX1])[NX3]",
     "bromoacetamide": "[Br][CH2][CX3](=[OX1])[NX3]",
-    "vinyl_sulfone": "[CH2]=[CH][SX4](=[OX1])(=[OX1])[#6,#7]",
-    "vinyl_sulfonamide": "[CH2]=[CH][SX4](=[OX1])(=[OX1])[NX3]",
+    "vinyl_sulfone": "[CX3;H2,H1]=[CX3][SX4](=[OX1])(=[OX1])[#6,#7]",
+    "vinyl_sulfonamide": "[CX3;H2,H1]=[CX3][SX4](=[OX1])(=[OX1])[NX3]",
     "sulfonyl_fluoride": "[SX4](=[OX1])(=[OX1])[F]",
+    "nitrile_peptidomimetic": "[$([NX3]([CX3]=[OX1])[CX4][CX2]#[NX1]),$([NX3;H1,H2][CX4][CX2]#[NX1])]",
     "nitrile": "[#6][CX2]#[NX1]",
     "cyanamide": "[NX3][CX2]#[NX1]",
     "epoxide": "[OX2r3]1[#6r3][#6r3]1",
@@ -33,6 +34,9 @@ RLT_CHELATOR_SMARTS: dict[str, str] = {
     "tacn_nota_core": "N1CCNCCNCC1",
     "dtpa_core": "N(CCN(CC(=O)[O,OH])CC(=O)[O,OH])CCN(CC(=O)[O,OH])CC(=O)[O,OH]",
     "hbed_core": "Oc1ccccc1CNCCNCCc2ccccc2O",
+    "dfo_core": "C(=O)N(O)CCCCCNC(=O)CCC(=O)N(O)",
+    "macropa_core": "N1CCOCCOCCN(CCOCCOCC1)",
+    "dotam_tcmc_core": "N1CCN(CC(=O)N)CCN(CC(=O)N)CCN(CC(=O)N)CC1",
 }
 
 PROTAC_E3_SMARTS: dict[str, str] = {
@@ -107,7 +111,8 @@ ALL_METAL_SYMBOLS: frozenset[str] = frozenset(
     }
 )
 
-_PEPTIDE_UNIT_SMARTS = Chem.MolFromSmarts("[$([#6](=O))][#6H,#6H2][NH,NH2]")
+_PEPTIDE_UNIT_SMARTS = Chem.MolFromSmarts("[CX3](=[OX1])[CX4;H1,H2,H0][NX3]")
+AUTO_COVALENT_WARHEADS: frozenset[str] = frozenset(WARHEAD_SMARTS) - {"nitrile"}
 _CARBOXYLATE_SMARTS = Chem.MolFromSmarts("[CX3](=[OX1])[O-]")
 _CARBOXYLIC_ACID_SMARTS = Chem.MolFromSmarts("[CX3](=[OX1])[OX2H1]")
 _AMIDE_SMARTS = Chem.MolFromSmarts("[CX3](=[OX1])[NX3]")
@@ -188,44 +193,73 @@ def check_metal_charge_conservation(
         fc = atom.GetFormalCharge()
         expected = METAL_EXPECTED_OXIDATION.get(sym)
         degree = atom.GetDegree()
-        if expected is not None and degree == 0 and fc != expected:
+        all_dative = degree > 0 and all(
+            b.GetBondType() == Chem.BondType.DATIVE for b in atom.GetBonds()
+        )
+        if expected is not None and (degree == 0 or all_dative) and fc != expected:
             issues.append(
                 f"metal_ion_charge_mismatch:{sym}_charge_{fc}_expected_{expected}"
             )
         if expected is not None and fc < 0:
             issues.append(f"negative_metal_charge:{sym}_{fc}")
 
-    net_charge = Chem.GetFormalCharge(mol)
     if "cyclen_dota_core" in chelators:
+        cyclen_pat = _COMPILED_CHELATORS.get("cyclen_dota_core")
+        cyclen_n_idxs: set[int] = set()
+        if cyclen_pat is not None:
+            for match in mol.GetSubstructMatches(cyclen_pat):
+                for idx in match:
+                    if mol.GetAtomWithIdx(idx).GetAtomicNum() == 7:
+                        cyclen_n_idxs.add(idx)
+        dmat = Chem.GetDistanceMatrix(mol) if cyclen_n_idxs else None
+
+        def _near_chelator(atom_idx: int) -> bool:
+            if dmat is None or not cyclen_n_idxs:
+                return True
+            return any(dmat[atom_idx, ni] <= 3 for ni in cyclen_n_idxs)
+
         n_carboxylates = (
-            len(mol.GetSubstructMatches(_CARBOXYLATE_SMARTS))
+            sum(
+                1
+                for m in mol.GetSubstructMatches(_CARBOXYLATE_SMARTS)
+                if _near_chelator(m[0])
+            )
             if _CARBOXYLATE_SMARTS
             else 0
         )
         n_acids = (
-            len(mol.GetSubstructMatches(_CARBOXYLIC_ACID_SMARTS))
+            sum(
+                1
+                for m in mol.GetSubstructMatches(_CARBOXYLIC_ACID_SMARTS)
+                if _near_chelator(m[0])
+            )
             if _CARBOXYLIC_ACID_SMARTS
             else 0
         )
-        n_amides = len(mol.GetSubstructMatches(_AMIDE_SMARTS)) if _AMIDE_SMARTS else 0
+        n_amides = (
+            sum(
+                1
+                for m in mol.GetSubstructMatches(_AMIDE_SMARTS)
+                if _near_chelator(m[0])
+            )
+            if _AMIDE_SMARTS
+            else 0
+        )
         trivalent_metals = [
             a for a in metals if METAL_EXPECTED_OXIDATION.get(a.GetSymbol()) == 3
         ]
         if trivalent_metals:
+            metal_fc = sum(a.GetFormalCharge() for a in trivalent_metals)
+            chelator_core_charge = metal_fc - n_carboxylates
             if n_carboxylates == 3 and n_amides >= 1 and n_acids == 0:
-                metal_fc = sum(a.GetFormalCharge() for a in trivalent_metals)
-                if metal_fc == 0 and net_charge <= -3:
+                if metal_fc == 0 and chelator_core_charge <= -3:
                     issues.append("dota_m3_unbalanced_metal_charge:expected_core_net_0")
-                elif metal_fc == 3 and net_charge == -1:
+                elif metal_fc == 3 and chelator_core_charge == -1:
                     issues.append(
                         "dota_monoamide_m3_charge_error:expected_core_net_0_not_-1"
                     )
-            elif (
-                n_carboxylates >= 4
-                and sum(a.GetFormalCharge() for a in trivalent_metals) == 3
-                and net_charge < -1
-            ):
-                issues.append(f"dota_m3_excess_negative_charge:{net_charge}")
+            elif n_carboxylates >= 4 and metal_fc == 3 and chelator_core_charge < -1:
+                issues.append(f"dota_m3_excess_negative_charge:{chelator_core_charge}")
 
     return len(issues) == 0, issues
 
@@ -279,6 +313,8 @@ def detect_modality(mol: Chem.Mol | None) -> ModalityResult:
 
     mw = Descriptors.MolWt(mol)
     hac = mol.GetNumHeavyAtoms()
+    rotb = rdMolDescriptors.CalcNumRotatableBonds(mol)
+    clogp = Crippen.MolLogP(mol)
     formal_charge = int(Chem.GetFormalCharge(mol))
     ring_sizes = [len(r) for r in mol.GetRingInfo().AtomRings()]
     max_ring_size = max(ring_sizes) if ring_sizes else 0
@@ -308,12 +344,14 @@ def detect_modality(mol: Chem.Mol | None) -> ModalityResult:
         flags.append("medium_macrocycle")
     if e3_hits and mw >= 600:
         flags.append("protac")
-    if warheads:
+    auto_warheads = [w for w in warheads if w in AUTO_COVALENT_WARHEADS]
+    if auto_warheads:
         flags.append("covalent_warhead")
     for cls_name, patterns in _COMPILED_CLASSES.items():
         if any(mol.HasSubstructMatch(p) for p in patterns):
             flags.append(cls_name)
-    if mw <= 300 and hac <= 20 and not flags:
+    is_ro3_fragment = mw <= 300.0 and hac <= 20 and rotb <= 4 and clogp <= 3.5
+    if is_ro3_fragment and not flags:
         flags.append("fragment")
 
     metal_charge_ok, metal_charge_issues = check_metal_charge_conservation(
@@ -328,15 +366,18 @@ def detect_modality(mol: Chem.Mol | None) -> ModalityResult:
         primary, rec_preset = "protac", "macrocycle-bro5"
     elif max_ring_size >= 12:
         primary, rec_preset = "macrocycle", "macrocycle-bro5"
+    elif mw > 700.0 or hac > 52:
+        flags.append("bro5")
+        primary, rec_preset = "macrocycle", "macrocycle-bro5"
     elif metals:
         primary, rec_preset = "organometallic", "peptide-rlt"
     elif "oligosaccharide" in flags:
         primary, rec_preset = "oligosaccharide", "macrocycle-bro5"
     elif "nucleotide" in flags:
         primary, rec_preset = "nucleotide", "macrocycle-bro5"
-    elif warheads:
+    elif auto_warheads:
         primary, rec_preset = "covalent", "covalent"
-    elif mw <= 300 and hac <= 20:
+    elif is_ro3_fragment:
         primary, rec_preset = "fragment", "fragment-ro3"
     else:
         primary, rec_preset = "small_molecule", "hit-triage"

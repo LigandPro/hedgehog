@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from hedgehog.funnelkit.policy import (
@@ -128,9 +129,21 @@ PRESETS: dict[str, FilterPolicy] = {
 }
 
 
+PRESET_ALIASES: dict[str, str] = {
+    "fragment": "fragment-ro3",
+    "macrocycle": "macrocycle-bro5",
+    "protac": "macrocycle-bro5",
+    "peptide": "peptide-rlt",
+    "rlt-chelator": "peptide-rlt",
+    "rlt": "peptide-rlt",
+    "small-molecule": "hit-triage",
+}
+
+
 def get_preset(name: str) -> FilterPolicy:
-    """Return a named preset (or raise KeyError with available names)."""
-    key = name.strip().lower()
+    """Look up a packaged preset by name or alias."""
+    key = (name or "").strip().lower()
+    key = PRESET_ALIASES.get(key, key)
     if key not in PRESETS:
         available = ", ".join(["auto", *sorted(PRESETS.keys())])
         raise KeyError(f"Unknown preset {name!r}. Available presets: {available}")
@@ -158,10 +171,8 @@ def resolve_policy(
     """Resolve an effective 5-axis FilterPolicy from policy.toml, preset (or auto), and composable CLI axes."""
     if policy_path is not None:
         base = load_policy_toml(policy_path)
-        reason_parts = [base.selection_reason]
     elif preset_name and preset_name.strip().lower() != "auto":
         base = get_preset(preset_name)
-        reason_parts = [base.selection_reason]
     else:
         inferred_mod, inferred_warheads, auto_reason = infer_batch_modality(
             probe_smiles or []
@@ -186,43 +197,72 @@ def resolve_policy(
         )
 
     # Apply composable axis overrides on top of a named preset or policy.toml
-    any_axis_override = (
-        any(x is not None for x in (modality, route, stage, assay, commercial_only))
-        or bool(allow_warheads)
-        or bool(exempt_smarts)
+    structural_override = any(x is not None for x in (modality, route, stage, assay))
+    meta_override = (
+        commercial_only is not None or bool(allow_warheads) or bool(exempt_smarts)
     )
-    if not any_axis_override:
+    if not structural_override and not meta_override:
         return base
+
+    eff_warheads = tuple(allow_warheads) if allow_warheads else base.allow_warheads
+    eff_exempt = (
+        tuple(dict.fromkeys((*base.exempt_smarts, *exempt_smarts)))
+        if exempt_smarts
+        else base.exempt_smarts
+    )
+    eff_comm = (
+        base.commercial_only if commercial_only is None else bool(commercial_only)
+    )
+
+    if not structural_override:
+        return replace(
+            base,
+            commercial_only=eff_comm,
+            allow_warheads=eff_warheads,
+            exempt_smarts=eff_exempt,
+        )
 
     eff_mod = modality or base.modality
     eff_route = route or base.route
     eff_stage = stage or base.stage
     eff_assay = assay or base.assay
-    eff_comm = base.commercial_only if commercial_only is None else commercial_only
-    eff_warheads = list(allow_warheads) if allow_warheads else list(base.allow_warheads)
-    eff_exempts = list(dict.fromkeys([*base.exempt_smarts, *(exempt_smarts or [])]))
-    overrides_desc = ", ".join(
+    override_desc = ", ".join(
         f"{k}={v}"
         for k, v in (
             ("modality", modality),
             ("route", route),
             ("stage", stage),
             ("assay", assay),
+            ("allow_warheads", allow_warheads),
             ("exempt_smarts", exempt_smarts),
         )
         if v
     )
-    reason_parts.append(f"Composed overrides: {overrides_desc}.")
-    return build_policy(
-        name=f"{base.name}+{eff_mod}/{eff_route}/{eff_stage}"
-        if any(x is not None for x in (modality, route, stage))
-        else base.name,
+    rebuilt = build_policy(
         modality=eff_mod,
         route=eff_route,
         stage=eff_stage,
         assay=eff_assay,
         commercial_only=eff_comm,
         allow_warheads=eff_warheads,
-        exempt_smarts=eff_exempts,
-        selection_reason=" ".join(reason_parts),
+        exempt_smarts=eff_exempt,
+        name=f"{base.name}+{override_desc}" if override_desc else base.name,
+        selection_reason=f"Base {base.name} with CLI overrides ({override_desc}).",
     )
+    if policy_path is not None:
+        rebuilt = replace(
+            rebuilt,
+            lilly_demerit_cutoff=base.lilly_demerit_cutoff
+            if stage is None
+            else rebuilt.lilly_demerit_cutoff,
+            max_undefined_stereo=base.max_undefined_stereo
+            if modality is None and stage is None
+            else rebuilt.max_undefined_stereo,
+            descriptor_bounds=base.descriptor_bounds
+            if modality is None and route is None
+            else rebuilt.descriptor_bounds,
+            ranking_weights=base.ranking_weights
+            if modality is None and route is None and stage is None
+            else rebuilt.ranking_weights,
+        )
+    return rebuilt

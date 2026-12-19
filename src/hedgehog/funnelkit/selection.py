@@ -136,9 +136,17 @@ def select_diverse_shortlist(
     for idx, row in pool.iterrows():
         if len(selected_indices) >= n_select:
             break
+        raw_murcko = row.get("murcko_smiles")
+        is_acyclic = (
+            raw_murcko is None or pd.isna(raw_murcko) or not str(raw_murcko).strip()
+        )
         scaf = str(row.get("scaffold_cluster_id") or "ACYCLIC")
         clus = str(row.get("tanimoto_cluster_id") or f"ROW_{idx}")
-        if max_per_scaffold > 0 and scaf_counts[scaf] >= max_per_scaffold:
+        if (
+            not is_acyclic
+            and max_per_scaffold > 0
+            and scaf_counts[scaf] >= max_per_scaffold
+        ):
             continue
         if max_per_cluster > 0 and clus_counts[clus] >= max_per_cluster:
             continue
@@ -277,13 +285,14 @@ def _norm_clip(
     return (1.0 - x) if invert else x
 
 
-def compute_pareto_axes(df: pd.DataFrame) -> pd.DataFrame:
+def compute_pareto_axes(df: pd.DataFrame, *, route: str | None = None) -> pd.DataFrame:
     """Compute four orthogonal [0, 1] objectives: 3D binding, ADMET reliability, synthesis feasibility, and medchem quality."""
     out = df.copy()
     a3d_list: list[float] = []
     aadmet_list: list[float] = []
     asyn_list: list[float] = []
     amed_list: list[float] = []
+    is_cns = str(route or "").strip().lower() == "cns"
 
     for _, row in out.iterrows():
         # Axis 1: 3D binding & physical pose validity
@@ -331,20 +340,25 @@ def compute_pareto_axes(df: pd.DataFrame) -> pd.DataFrame:
             base_admet *= 0.75
         aadmet_list.append(round(base_admet, 4))
 
-        # Axis 3: Synthesis & procurement feasibility
+        # Axis 3: Synthesis & procurement feasibility (explicit None checks so 0.0 is never replaced!)
         proc = str(row.get("procurement_status") or "")
-        if proc == "In-Stock" or bool(row.get("in_stock_exact", False)):
+        if proc == "In-Stock" or (
+            pd.notna(row.get("in_stock_exact")) and bool(row.get("in_stock_exact"))
+        ):
             syn = 1.0
-        elif proc == "Core-in-Stock" or bool(row.get("in_stock_core", False)):
+        elif proc == "Core-in-Stock" or (
+            pd.notna(row.get("in_stock_core")) and bool(row.get("in_stock_core"))
+        ):
             syn = 0.85
         elif str(row.get("retro_status") or "").lower() == "solved":
-            lls_score = (
-                _norm_clip(row.get("retro_best_lls"), 1.0, 8.0, invert=True) or 0.5
-            )
-            rt_rate = _norm_clip(row.get("retro_round_trip_pass_rate"), 0.0, 1.0) or 0.5
+            lls_raw = _norm_clip(row.get("retro_best_lls"), 1.0, 8.0, invert=True)
+            lls_score = 0.5 if lls_raw is None else lls_raw
+            rt_raw = _norm_clip(row.get("retro_round_trip_pass_rate"), 0.0, 1.0)
+            rt_rate = 0.5 if rt_raw is None else rt_raw
             syn = 0.45 + 0.35 * (0.6 * lls_score + 0.4 * rt_rate)
         else:
-            sa_s = _norm_clip(row.get("sa_score"), 1.5, 6.5, invert=True) or 0.4
+            sa_raw = _norm_clip(row.get("sa_score"), 1.5, 6.5, invert=True)
+            sa_s = 0.4 if sa_raw is None else sa_raw
             syn = 0.2 + 0.45 * sa_s
         cro_n = (
             int(row.get("cro_red_flag_count") or 0)
@@ -362,11 +376,13 @@ def compute_pareto_axes(df: pd.DataFrame) -> pd.DataFrame:
 
         # Axis 4: MedChem cleanliness, modern motifs & property desirability
         cmed: list[float] = []
-        for v in (
+        med_inputs = [
             _norm_clip(row.get("qed"), 0.0, 1.0),
-            _norm_clip(row.get("cns_mpo"), 0.0, 6.0),
             _norm_clip(row.get("composite_score"), 0.0, 1.0),
-        ):
+        ]
+        if is_cns or str(row.get("policy_route") or "").strip().lower() == "cns":
+            med_inputs.append(_norm_clip(row.get("cns_mpo"), 0.0, 6.0))
+        for v in med_inputs:
             if v is not None:
                 cmed.append(v)
         alert_hits = (
@@ -459,8 +475,9 @@ def select_pareto_shortlist(
     tanimoto_radius: float = 0.35,
     ood_quota: float = 0.15,
     only_survived: bool = True,
+    route: str | None = None,
 ) -> pd.DataFrame:
-    """Multi-objective Pareto-front shortlist with scaffold/cluster quotas and protected OOD novelty quota."""
+    """Multi-objective Pareto-front shortlist with scaffold/cluster quotas and quality-gated OOD novelty quota."""
     pool = df.copy()
     if only_survived and "survived" in pool.columns:
         pool = pool[pool["survived"].astype(bool)].copy()
@@ -472,15 +489,28 @@ def select_pareto_shortlist(
     ):
         pool = assign_clusters_and_novelty(pool, tanimoto_radius=tanimoto_radius)
 
-    pool = compute_pareto_axes(pool).reset_index(drop=True)
+    pool = compute_pareto_axes(pool, route=route).reset_index(drop=True)
+
+    # Drop zero-variance inactive axes (e.g., axis_3d_binding when CofoldKit did not run)
+    all_axis_cols = [
+        "axis_3d_binding",
+        "axis_admet",
+        "axis_synthesis",
+        "axis_medchem",
+    ]
+    active_axis_cols = [
+        col for col in all_axis_cols if float(pool[col].max() - pool[col].min()) > 1e-9
+    ]
+    if not active_axis_cols:
+        active_axis_cols = all_axis_cols
+
+    cofold_ran = any(
+        col in pool.columns and pool[col].notna().any()
+        for col in ("cofold_pic50", "cofold_iptm", "cofold_ipsae", "cofold_status")
+    )
+
     points = [
-        (
-            float(row["axis_3d_binding"]),
-            float(row["axis_admet"]),
-            float(row["axis_synthesis"]),
-            float(row["axis_medchem"]),
-        )
-        for _, row in pool.iterrows()
+        tuple(float(row[col]) for col in active_axis_cols) for _, row in pool.iterrows()
     ]
     fronts = _fast_nondominated_sort(points)
     front_rank: dict[int, int] = {}
@@ -503,10 +533,13 @@ def select_pareto_shortlist(
     ]
 
     def _is_ood(row: pd.Series) -> bool:
-        zone = str(row.get("admet_ood_zone") or "").lower()
-        bucket = str(row.get("admet_policy_bucket") or "").lower()
+        zone = str(row.get("admet_ood_zone") or "").strip().lower()
+        bucket = str(row.get("admet_policy_bucket") or "").strip().lower()
+        zone_ood = zone not in {"", "id", "in-domain", "in_domain", "in domain"} and (
+            "ood" in zone or "out" in zone or zone in {"far", "high"}
+        )
         return (
-            ("out" in zone)
+            zone_ood
             or ("ood" in bucket)
             or bool(
                 row.get("admet_abstain", False)
@@ -514,6 +547,26 @@ def select_pareto_shortlist(
                 else False
             )
         )
+
+    def _ood_passes_qc(row: pd.Series) -> bool:
+        pb = row.get("cofold_posebusters_pass")
+        if pd.notna(pb) and not bool(pb):
+            return False
+        ik_ok = row.get("cofold_inchikey27_preserved")
+        if pd.notna(ik_ok) and not bool(ik_ok):
+            return False
+        tox = row.get("admet_high_conf_in_domain_tox")
+        if pd.notna(tox) and bool(tox):
+            return False
+        if float(row["axis_synthesis"]) < 0.5:
+            return False
+        if cofold_ran:
+            if float(row["axis_3d_binding"]) < 0.6:
+                return False
+        else:
+            if float(row["axis_medchem"]) < 0.55:
+                return False
+        return True
 
     ood_slots = (
         int(round(n_select * max(0.0, min(0.5, ood_quota)))) if ood_quota > 0 else 0
@@ -528,21 +581,34 @@ def select_pareto_shortlist(
         if idx in selected_slots_type:
             return False
         row = pool.loc[idx]
+        raw_murcko = row.get("murcko_smiles")
+        is_acyclic = (
+            raw_murcko is None or pd.isna(raw_murcko) or not str(raw_murcko).strip()
+        )
         scaf = str(row.get("scaffold_cluster_id") or "ACYCLIC")
         clus = str(row.get("tanimoto_cluster_id") or f"ROW_{idx}")
-        if max_per_scaffold > 0 and scaf_counts[scaf] >= max_per_scaffold:
+        if (
+            not is_acyclic
+            and max_per_scaffold > 0
+            and scaf_counts[scaf] >= max_per_scaffold
+        ):
             return False
         if max_per_cluster > 0 and clus_counts[clus] >= max_per_cluster:
             return False
         selected_indices.append(idx)
         selected_slots_type[idx] = slot_label
-        scaf_counts[scaf] += 1
+        if not is_acyclic:
+            scaf_counts[scaf] += 1
         clus_counts[clus] += 1
         return True
 
-    # 1. Fill protected OOD novelty quota with strong 3D + synthesis OOD chemotypes
+    # 1. Fill protected OOD novelty quota ONLY with QC-passing, high-quality OOD chemotypes
     if ood_slots > 0:
-        ood_candidates = [i for i in range(len(pool)) if _is_ood(pool.loc[i])]
+        ood_candidates = [
+            i
+            for i in range(len(pool))
+            if _is_ood(pool.loc[i]) and _ood_passes_qc(pool.loc[i])
+        ]
         ood_candidates.sort(
             key=lambda i: (
                 float(pool.loc[i, "axis_3d_binding"])

@@ -472,7 +472,7 @@ def test_ionization_cns_mpo_fix_cad_herg_pfi_aggregation_phototox_imhb():
     )
     assert ibu["ionization_class"] == "acid"
     assert ibu["has_carboxylic_acid"] is True
-    assert ibu["cns_mpo"] < 4.0
+    assert 4.0 <= ibu["cns_mpo"] <= 5.5  # Standard Wager (2010) CNS MPO
 
     gaba = compute_physichem_and_medchem_scores(
         Chem.MolFromSmiles("NCC1(CC(=O)O)CCCCC1")
