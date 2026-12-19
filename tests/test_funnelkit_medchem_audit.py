@@ -167,7 +167,17 @@ def test_fda_drugs_genotox_exempt_smarts_and_covalent_warheads(tmp_path: Path):
         (
             "vildagliptin",
             "N#C[C@@H]1CCCN1C(=O)CNC12CC3CC(CC(O)(C3)C1)C2",
-            {"preset_name": "lead-opt"},
+            {"preset_name": "auto"},
+        ),
+        (
+            "amantadine",
+            "NC12CC3CC(CC(C3)C1)C2",
+            {"preset_name": "fragment-ro3"},
+        ),
+        (
+            "memantine",
+            "CC12CC3CC(C)(C1)CC(N)(C3)C2",
+            {"preset_name": "fragment-ro3"},
         ),
         (
             "clotrimazole",
