@@ -1,406 +1,535 @@
 {
-  "version": "fda-ref-v1",
+  "version": "pubchem-reference-v2",
   "drugs": [
     {
       "name": "aspirin",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CC(=O)Oc1ccccc1C(=O)O"
+      "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+      "pubchem_cid": 2244,
+      "inchikey": "BSYNRYMUTXBXSQ-UHFFFAOYSA-N"
     },
     {
       "name": "ibuprofen",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1"
+      "smiles": "CC(C)Cc1ccc(C(C)C(=O)O)cc1",
+      "pubchem_cid": 3672,
+      "inchikey": "HEFNNWSXXWATRW-UHFFFAOYSA-N"
     },
     {
       "name": "acetaminophen",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CC(=O)Nc1ccc(O)cc1"
+      "smiles": "CC(=O)Nc1ccc(O)cc1",
+      "pubchem_cid": 1983,
+      "inchikey": "RZVAJINKPMORJF-UHFFFAOYSA-N"
     },
     {
       "name": "atorvastatin",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CC[C@@H](O)C[C@@H](O)CC(=O)O"
+      "smiles": "CC(C)c1c(C(=O)Nc2ccccc2)c(-c2ccccc2)c(-c2ccc(F)cc2)n1CC[C@@H](O)C[C@@H](O)CC(=O)O",
+      "pubchem_cid": 60823,
+      "inchikey": "XUKUURHRXDUEBC-KAYWLYCHSA-N"
     },
     {
       "name": "imatinib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2cccnc2)n1"
+      "smiles": "Cc1ccc(NC(=O)c2ccc(CN3CCN(C)CC3)cc2)cc1Nc1nccc(-c2cccnc2)n1",
+      "pubchem_cid": 5291,
+      "inchikey": "KTUFNOKKBVMGRW-UHFFFAOYSA-N"
     },
     {
       "name": "sildenafil",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CCCc1nn(C)c2c(=O)[nH]c(-c3cc(S(=O)(=O)N4CCN(C)CC4)ccc3OCC)nc12"
+      "smiles": "CCCc1nn(C)c2c(=O)[nH]c(-c3cc(S(=O)(=O)N4CCN(C)CC4)ccc3OCC)nc12",
+      "pubchem_cid": 135398744,
+      "inchikey": "BNRNXUUZRGQAQC-UHFFFAOYSA-N"
     },
     {
       "name": "apixaban",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "COc1ccc(-n2nc(C(N)=O)c3c2C(=O)N(c2ccc(N4CCCCC4=O)cc2)CC3)cc1"
+      "smiles": "COc1ccc(-n2nc(C(N)=O)c3c2C(=O)N(c2ccc(N4CCCCC4=O)cc2)CC3)cc1",
+      "pubchem_cid": 10182969,
+      "inchikey": "QNZCBYKSOIHPEH-UHFFFAOYSA-N"
     },
     {
       "name": "sitagliptin",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "N[C@@H](CC(=O)N1CCn2c(nnc2C(F)(F)F)C1)Cc1cc(F)c(F)cc1F"
+      "smiles": "N[C@@H](CC(=O)N1CCn2c(nnc2C(F)(F)F)C1)Cc1cc(F)c(F)cc1F",
+      "pubchem_cid": 4369359,
+      "inchikey": "MFFMDFFZMYYVKS-SECBINFHSA-N"
     },
     {
       "name": "celecoxib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "Cc1ccc(-c2cc(C(F)(F)F)nn2-c2ccc(S(N)(=O)=O)cc2)cc1"
+      "smiles": "Cc1ccc(-c2cc(C(F)(F)F)nn2-c2ccc(S(N)(=O)=O)cc2)cc1",
+      "pubchem_cid": 2662,
+      "inchikey": "RZEKVGVHFLEQIL-UHFFFAOYSA-N"
     },
     {
       "name": "losartan",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CCCCc1nc(Cl)c(CO)n1Cc1ccc(-c2ccccc2-c2nnn[nH]2)cc1"
+      "smiles": "CCCCc1nc(Cl)c(CO)n1Cc1ccc(-c2ccccc2-c2nnn[nH]2)cc1",
+      "pubchem_cid": 3961,
+      "inchikey": "PSIFNNKUMBGKDQ-UHFFFAOYSA-N"
     },
     {
       "name": "metformin",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CN(C)C(=N)NC(=N)N"
+      "smiles": "CN(C)C(=N)NC(=N)N",
+      "pubchem_cid": 4091,
+      "inchikey": "XZWYZXLIPXDOLR-UHFFFAOYSA-N"
     },
     {
       "name": "omeprazole",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "COc1ccc2[nH]c(S(=O)Cc3ncc(C)c(OC)c3C)nc2c1"
+      "smiles": "COc1ccc2[nH]c(S(=O)Cc3ncc(C)c(OC)c3C)nc2c1",
+      "pubchem_cid": 4594,
+      "inchikey": "SUBDBMMJDZJVOS-UHFFFAOYSA-N"
     },
     {
       "name": "gefitinib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1"
+      "smiles": "COc1cc2ncnc(Nc3ccc(F)c(Cl)c3)c2cc1OCCCN1CCOCC1",
+      "pubchem_cid": 123631,
+      "inchikey": "XGALLCVXEZPNRQ-UHFFFAOYSA-N"
     },
     {
       "name": "erlotinib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "COCCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC"
+      "smiles": "COCCOc1cc2ncnc(Nc3cccc(C#C)c3)c2cc1OCCOC",
+      "pubchem_cid": 176870,
+      "inchikey": "AAKJLRGGTJKAMG-UHFFFAOYSA-N"
     },
     {
       "name": "rivaroxaban",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "O=C1CN(c2ccc(N3C[C@H](CNC(=O)c4ccc(Cl)s4)OC3=O)cc2)CCO1"
+      "smiles": "O=C(NC[C@H]1CN(c2ccc(N3CCOCC3=O)cc2)C(=O)O1)c1ccc(Cl)s1",
+      "pubchem_cid": 9875401,
+      "inchikey": "KGFYHTZWPPHNLQ-AWEZNQCLSA-N"
     },
     {
       "name": "tofacitinib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "C[C@@H]1CCN(C(=O)CC#N)C[C@@H]1N(C)c1ncnc2[nH]ccc12"
+      "smiles": "C[C@@H]1CCN(C(=O)CC#N)C[C@@H]1N(C)c1ncnc2[nH]ccc12",
+      "pubchem_cid": 9926791,
+      "inchikey": "UJLAWZDWDVHWOW-YPMHNXCESA-N"
     },
     {
       "name": "palbociclib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CC(=O)c1c(C)c2cnc(Nc3ccc(N4CCNCC4)cn3)nc2n(C2CCCC2)c1=O"
+      "smiles": "CC(=O)c1c(C)c2cnc(Nc3ccc(N4CCNCC4)cn3)nc2n(C2CCCC2)c1=O",
+      "pubchem_cid": 5330286,
+      "inchikey": "AHJRHEGDXFFMBM-UHFFFAOYSA-N"
     },
     {
       "name": "ruxolitinib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "N#CC[C@H](C1CCCC1)n1cc(-c2ncnc3[nH]ccc23)cn1"
+      "smiles": "N#CC[C@H](C1CCCC1)n1cc(-c2ncnc3[nH]ccc23)cn1",
+      "pubchem_cid": 25126798,
+      "inchikey": "HFNKQEVNSGCOJV-OAHLLOKOSA-N"
     },
     {
       "name": "baricitinib",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CCS(=O)(=O)N1CC(CC#N)(n2cc(-c3ncnc4[nH]ccc34)cn2)C1"
+      "smiles": "CCS(=O)(=O)N1CC(CC#N)(n2cc(-c3ncnc4[nH]ccc34)cn2)C1",
+      "pubchem_cid": 44205240,
+      "inchikey": "XUZMWHLSFXCVMG-UHFFFAOYSA-N"
     },
     {
       "name": "venetoclax",
       "modality": "small-molecule",
       "route": "oral",
-      "smiles": "CC1(C)CCC(CN2CCN(c3ccc(C(=O)NS(=O)(=O)c4ccc(NCC5CCOCC5)c([N+](=O)[O-])c4)c(Oc4cnc5[nH]ccc5c4)c3)CC2)=C(c2ccc(Cl)cc2)C1"
+      "smiles": "CC1(C)CCC(CN2CCN(c3ccc(C(=O)NS(=O)(=O)c4ccc(NCC5CCOCC5)c([N+](=O)[O-])c4)c(Oc4cnc5[nH]ccc5c4)c3)CC2)=C(c2ccc(Cl)cc2)C1",
+      "pubchem_cid": 49846579,
+      "inchikey": "LQBVNQSMGBZMKD-UHFFFAOYSA-N"
     },
     {
       "name": "diazepam",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "CN1C(=O)CN=C(c2ccccc2)c2cc(Cl)ccc21"
+      "smiles": "CN1C(=O)CN=C(c2ccccc2)c2cc(Cl)ccc21",
+      "pubchem_cid": 3016,
+      "inchikey": "AAOVKJBEBIDNHE-UHFFFAOYSA-N"
     },
     {
       "name": "fluoxetine",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "CNCCC(Oc1ccc(C(F)(F)F)cc1)c1ccccc1"
+      "smiles": "CNCCC(Oc1ccc(C(F)(F)F)cc1)c1ccccc1",
+      "pubchem_cid": 3386,
+      "inchikey": "RTHCYVBBDHJXIQ-UHFFFAOYSA-N"
     },
     {
       "name": "sertraline",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "CN[C@H]1CC[C@@H](c2ccc(Cl)c(Cl)c2)c2ccccc21"
+      "smiles": "CN[C@H]1CC[C@@H](c2ccc(Cl)c(Cl)c2)c2ccccc21",
+      "pubchem_cid": 68617,
+      "inchikey": "VGKDLMBJGBXTGI-SJCJKPOMSA-N"
     },
     {
       "name": "haloperidol",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "O=C(CCCN1CCC(O)(c2ccc(Cl)cc2)CC1)c1ccc(F)cc1"
+      "smiles": "O=C(CCCN1CCC(O)(c2ccc(Cl)cc2)CC1)c1ccc(F)cc1",
+      "pubchem_cid": 3559,
+      "inchikey": "LNEPOXFFQSENCJ-UHFFFAOYSA-N"
     },
     {
       "name": "olanzapine",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "Cc1cc2c(s1)Nc1ccccc1N=C2N1CCN(C)CC1"
+      "smiles": "Cc1cc2c(s1)Nc1ccccc1N=C2N1CCN(C)CC1",
+      "pubchem_cid": 135398745,
+      "inchikey": "KVWDHTXUZHCGIO-UHFFFAOYSA-N"
     },
     {
       "name": "donepezil",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "COc1cc2c(cc1OC)C(=O)C(CC1CCN(Cc3ccccc3)CC1)C2"
+      "smiles": "COc1cc2c(cc1OC)C(=O)C(CC1CCN(Cc3ccccc3)CC1)C2",
+      "pubchem_cid": 3152,
+      "inchikey": "ADEBPBSSDYVVLD-UHFFFAOYSA-N"
     },
     {
       "name": "zolpidem",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "Cc1ccc(-c2nc3ccc(C)cn3c2CC(=O)N(C)C)cc1"
+      "smiles": "Cc1ccc(-c2nc3ccc(C)cn3c2CC(=O)N(C)C)cc1",
+      "pubchem_cid": 5732,
+      "inchikey": "ZAFYATHCZYHLPB-UHFFFAOYSA-N"
     },
     {
       "name": "carbamazepine",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "NC(=O)N1c2ccccc2C=Cc2ccccc21"
+      "smiles": "NC(=O)N1c2ccccc2C=Cc2ccccc21",
+      "pubchem_cid": 2554,
+      "inchikey": "FFGPTBGBLSHEPO-UHFFFAOYSA-N"
     },
     {
       "name": "lamotrigine",
       "modality": "small-molecule",
       "route": "cns",
-      "smiles": "Nc1nnc(-c2cccc(Cl)c2Cl)c(N)n1"
+      "smiles": "Nc1nnc(-c2cccc(Cl)c2Cl)c(N)n1",
+      "pubchem_cid": 3878,
+      "inchikey": "PYZRQGJRPPTADH-UHFFFAOYSA-N"
     },
     {
       "name": "caffeine",
       "modality": "fragment",
       "route": "cns",
-      "smiles": "Cn1c(=O)c2c(ncn2C)n(C)c1=O"
+      "smiles": "Cn1c(=O)c2c(ncn2C)n(C)c1=O",
+      "pubchem_cid": 2519,
+      "inchikey": "RYYVLZVUVIJVGH-UHFFFAOYSA-N"
     },
     {
       "name": "osimertinib",
       "modality": "covalent",
       "route": "oral",
-      "smiles": "C=CC(=O)Nc1cc(Nc2nccc(-c3cn(C)c4ccccc34)n2)c(OC)cc1N(C)CCN(C)C"
+      "smiles": "C=CC(=O)Nc1cc(Nc2nccc(-c3cn(C)c4ccccc34)n2)c(OC)cc1N(C)CCN(C)C",
+      "pubchem_cid": 71496458,
+      "inchikey": "DUYJMQONPNNFPI-UHFFFAOYSA-N"
     },
     {
       "name": "ibrutinib",
       "modality": "covalent",
       "route": "oral",
-      "smiles": "C=CC(=O)N1CCC[C@H](n2nc(-c3ccc(Oc4ccccc4)cc3)c3c(N)ncnc32)C1"
+      "smiles": "C=CC(=O)N1CCC[C@@H](n2nc(-c3ccc(Oc4ccccc4)cc3)c3c(N)ncnc32)C1",
+      "pubchem_cid": 24821094,
+      "inchikey": "XYFPWWZEPKGCCK-GOSISDBHSA-N"
     },
     {
       "name": "afatinib",
       "modality": "covalent",
       "route": "oral",
-      "smiles": "CN(C)C/C=C/C(=O)Nc1cc2c(Nc3ccc(F)c(Cl)c3)ncnc2cc1O[C@H]1CCOC1"
+      "smiles": "CN(C)C/C=C/C(=O)Nc1cc2c(Nc3ccc(F)c(Cl)c3)ncnc2cc1O[C@H]1CCOC1",
+      "pubchem_cid": 10184653,
+      "inchikey": "ULXXDDBFHOBEHA-CWDCEQMOSA-N"
     },
     {
       "name": "sotorasib",
       "modality": "covalent",
       "route": "oral",
-      "smiles": "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@H](C)C1"
+      "smiles": "C=CC(=O)N1CCN(c2nc(=O)n(-c3c(C)ccnc3C(C)C)c3nc(-c4c(O)cccc4F)c(F)cc23)[C@@H](C)C1",
+      "pubchem_cid": 137278711,
+      "inchikey": "NXQKSXLFSAEQCZ-SFHVURJKSA-N"
     },
     {
       "name": "acalabrutinib",
       "modality": "covalent",
       "route": "oral",
-      "smiles": "CC#CC(=O)N1CCC[C@H]1c1nc(-c2ccc(C(=O)Nc3ccccn3)cc2)c2c(N)nccn12"
+      "smiles": "CC#CC(=O)N1CCC[C@H]1c1nc(-c2ccc(C(=O)Nc3ccccn3)cc2)c2c(N)nccn12",
+      "pubchem_cid": 71226662,
+      "inchikey": "WDENQIQQYWYTPO-IBGZPJMESA-N"
     },
     {
       "name": "nirmatrelvir",
       "modality": "covalent",
       "route": "oral",
-      "smiles": "CC1(C)[C@@H]2[C@H]1[C@H](C(=O)N[C@@H](C#N)C[C@@H]1CCNC1=O)N(C(=O)[C@H](NC(=O)C(F)(F)F)C(C)(C)C)C2"
+      "smiles": "CC(C)(C)[C@H](NC(=O)C(F)(F)F)C(=O)N1C[C@H]2[C@@H]([C@H]1C(=O)N[C@H](C#N)C[C@@H]1CCNC1=O)C2(C)C",
+      "pubchem_cid": 155903259,
+      "inchikey": "LIENCHBZNNMNKG-OJFNHCPVSA-N"
     },
     {
       "name": "lorlatinib",
       "modality": "macrocycle",
       "route": "cns",
-      "smiles": "C[C@H]1Oc2cc(cnc2N)-c2c(C#N)nn(C)c2CN(C)C(=O)c2ccc(F)cc21"
+      "smiles": "C[C@H]1Oc2cc(cnc2N)-c2c(nn(C)c2C#N)CN(C)C(=O)c2ccc(F)cc21",
+      "pubchem_cid": 71731823,
+      "inchikey": "IIXWYSCJSQVBQM-LLVKDONJSA-N"
     },
     {
       "name": "erythromycin",
       "modality": "macrocycle",
       "route": "oral",
-      "smiles": "CC[C@H]1OC(=O)[C@H](C)[C@@H](O[C@H]2C[C@@](C)(OC)[C@@H](O)[C@H](C)O2)[C@H](C)[C@@H](O[C@@H]2O[C@H](C)C[C@@H](N(C)C)[C@H]2O)[C@](C)(O)C[C@@H](C)C(=O)[C@H](C)[C@@H](O)[C@]1(C)O"
+      "smiles": "CC[C@H]1OC(=O)[C@H](C)[C@@H](O[C@H]2C[C@@](C)(OC)[C@@H](O)[C@H](C)O2)[C@H](C)[C@@H](O[C@@H]2O[C@H](C)C[C@H](N(C)C)[C@H]2O)[C@](C)(O)C[C@@H](C)C(=O)[C@H](C)[C@@H](O)[C@]1(C)O",
+      "pubchem_cid": 12560,
+      "inchikey": "ULGZDMOVFRHVEP-RWJQBGPGSA-N"
     },
     {
       "name": "pacritinib",
       "modality": "macrocycle",
       "route": "oral",
-      "smiles": "C1CCN(C1)CCOc2ccc3c(c2)Nc4nccc(n4)c5cccc(c5)COC/C=C/COC3"
+      "smiles": "C1=C/COCc2cc(ccc2OCCN2CCCC2)Nc2nccc(n2)-c2cccc(c2)COC/1",
+      "pubchem_cid": 46216796,
+      "inchikey": "HWXVIOGONBBTBY-ONEGZZNKSA-N"
     },
     {
       "name": "theophylline",
       "modality": "fragment",
       "route": "oral",
-      "smiles": "Cn1c(=O)c2[nH]cnc2n(C)c1=O"
+      "smiles": "Cn1c(=O)c2[nH]cnc2n(C)c1=O",
+      "pubchem_cid": 2153,
+      "inchikey": "ZFXYFBGIUFBOJW-UHFFFAOYSA-N"
     },
     {
       "name": "isoniazid",
       "modality": "fragment",
       "route": "oral",
-      "smiles": "NNC(=O)c1ccncc1"
+      "smiles": "NNC(=O)c1ccncc1",
+      "pubchem_cid": 3767,
+      "inchikey": "QRXWMOHMRWLFEY-UHFFFAOYSA-N"
     },
     {
       "name": "allopurinol",
       "modality": "fragment",
       "route": "oral",
-      "smiles": "O=c1[nH]cnc2[nH]ncc12"
+      "smiles": "O=c1[nH]cnc2[nH]ncc12",
+      "pubchem_cid": 135401907,
+      "inchikey": "OFCNXPDARWKPPY-UHFFFAOYSA-N"
     },
     {
       "name": "metronidazole",
       "modality": "fragment",
       "route": "oral",
-      "smiles": "Cc1ncc([N+](=O)[O-])n1CCO"
+      "smiles": "Cc1ncc([N+](=O)[O-])n1CCO",
+      "pubchem_cid": 4173,
+      "inchikey": "VAOCPAMSLUNLGC-UHFFFAOYSA-N"
     },
     {
       "name": "levetiracetam",
       "modality": "fragment",
       "route": "cns",
-      "smiles": "CC[C@@H](C(N)=O)N1CCCC1=O"
+      "smiles": "CC[C@@H](C(N)=O)N1CCCC1=O",
+      "pubchem_cid": 5284583,
+      "inchikey": "HPHUVLMMVZITSG-LURJTMIESA-N"
     },
     {
       "name": "gabapentin",
       "modality": "fragment",
       "route": "cns",
-      "smiles": "NCC1(CC(=O)O)CCCCC1"
+      "smiles": "NCC1(CC(=O)O)CCCCC1",
+      "pubchem_cid": 3446,
+      "inchikey": "UGJMXCAKCUNAIE-UHFFFAOYSA-N"
     },
     {
       "name": "memantine",
       "modality": "fragment",
       "route": "cns",
-      "smiles": "CC12CC3CC(C)(C1)CC(N)(C3)C2"
+      "smiles": "CC12CC3CC(C)(C1)CC(N)(C3)C2",
+      "pubchem_cid": 4054,
+      "inchikey": "BUGYDGFZZOZRHP-UHFFFAOYSA-N"
     },
     {
       "name": "amantadine",
       "modality": "fragment",
       "route": "cns",
-      "smiles": "NC12CC3CC(CC(C3)C1)C2"
+      "smiles": "NC12CC3CC(CC(C3)C1)C2",
+      "pubchem_cid": 2130,
+      "inchikey": "DKNWSYNQZKUICI-UHFFFAOYSA-N"
     },
     {
       "name": "cyclosporine_a",
-      "smiles": "CC[C@@H]1NC(=O)[C@H]([C@H](O)[C@H](C)C/C=C/C)N(C)C(=O)CN(C)C(=O)[C@H](CC(C)C)N(C)C(=O)[C@H](C(C)C)NC(=O)[C@H](CC(C)C)N(C)C(=O)[C@@H](C)NC(=O)[C@H](C)NC(=O)[C@H](CC(C)C)N(C)C(=O)[C@H](CC(C)C)N(C)C(=O)[C@H](C(C)C)N(C)C1=O",
+      "smiles": "C/C=C/C[C@@H](C)[C@@H](O)[C@H]1C(=O)N[C@@H](CC)C(=O)N(C)CC(=O)N(C)[C@@H](CC(C)C)C(=O)N[C@@H](C(C)C)C(=O)N(C)[C@@H](CC(C)C)C(=O)N[C@@H](C)C(=O)N[C@H](C)C(=O)N(C)[C@@H](CC(C)C)C(=O)N(C)[C@@H](CC(C)C)C(=O)N(C)[C@@H](C(C)C)C(=O)N1C",
       "modality": "macrocycle",
       "route": "oral",
-      "class": "immunosuppressant"
+      "class": "immunosuppressant",
+      "pubchem_cid": 5284373,
+      "inchikey": "PMATZTZNYRCHOR-CGLBZJNRSA-N"
     },
     {
       "name": "fluticasone_propionate",
-      "smiles": "CCC(=O)O[C@@]1(C(=O)SCF)[C@H](C)C[C@H]2[C@@H]3C[C@H](F)C4=CC(=O)C=C[C@]4(C)[C@@]3(F)[C@@H](O)C[C@@]21C",
+      "smiles": "CCC(=O)O[C@]1(C(=O)SCF)[C@H](C)C[C@H]2[C@@H]3C[C@H](F)C4=CC(=O)C=C[C@]4(C)[C@@]3(F)[C@@H](O)C[C@@]21C",
       "modality": "small-molecule",
       "route": "inhaled",
-      "class": "corticosteroid"
+      "class": "corticosteroid",
+      "pubchem_cid": 444036,
+      "inchikey": "WMWTYOKRWGGJOA-CENSZEJFSA-N"
     },
     {
       "name": "spironolactone",
-      "smiles": "CC(=O)S[C@@H]1CC2=CC(=O)CC[C@]2(C)[C@H]2CC[C@@]3(C)[C@@H](CC[C@]34CCC(=O)O4)[C@@H]12",
+      "smiles": "CC(=O)S[C@@H]1CC2=CC(=O)CC[C@]2(C)[C@H]2CC[C@@]3(C)[C@@H](CC[C@@]34CCC(=O)O4)[C@H]12",
       "modality": "small-molecule",
       "route": "oral",
-      "class": "spirolactone"
+      "class": "spirolactone",
+      "pubchem_cid": 5833,
+      "inchikey": "LXMSZDCAJNLERA-ZHYRCANASA-N"
     },
     {
       "name": "ciprofloxacin",
       "smiles": "O=C(O)c1cn(C2CC2)c2cc(N3CCNCC3)c(F)cc2c1=O",
       "modality": "small-molecule",
       "route": "oral",
-      "class": "fluoroquinolone"
+      "class": "fluoroquinolone",
+      "pubchem_cid": 2764,
+      "inchikey": "MYSWGUAQZAJSOK-UHFFFAOYSA-N"
     },
     {
       "name": "amoxicillin",
       "smiles": "CC1(C)S[C@@H]2[C@H](NC(=O)[C@H](N)c3ccc(O)cc3)C(=O)N2[C@H]1C(=O)O",
       "modality": "covalent",
       "route": "oral",
-      "class": "beta_lactam"
+      "class": "beta_lactam",
+      "pubchem_cid": 33613,
+      "inchikey": "LSQZJLSUYDQPKJ-NJBDSQKTSA-N"
     },
     {
       "name": "lenalidomide",
       "smiles": "Nc1cccc2c1CN(C1CCC(=O)NC1=O)C2=O",
       "modality": "small-molecule",
       "route": "oral",
-      "class": "imid"
+      "class": "imid",
+      "pubchem_cid": 216326,
+      "inchikey": "GOTYRUGSSMKFNF-UHFFFAOYSA-N"
     },
     {
       "name": "suvorexant",
-      "smiles": "Cc1ccc(-n2nccn2)c(C(=O)N2CCN(c3nc4ccccc4o3)CC[C@H]2C)c1",
+      "smiles": "Cc1ccc(-n2nccn2)c(C(=O)N2CCN(c3nc4cc(Cl)ccc4o3)CC[C@H]2C)c1",
       "modality": "small-molecule",
       "route": "cns",
-      "class": "orexin_antagonist"
+      "class": "orexin_antagonist",
+      "pubchem_cid": 24965990,
+      "inchikey": "JYTNQNCOQXFQPK-MRXNPFEDSA-N"
     },
     {
       "name": "pazopanib",
       "smiles": "Cc1ccc(Nc2nccc(N(C)c3ccc4c(C)n(C)nc4c3)n2)cc1S(N)(=O)=O",
       "modality": "small-molecule",
       "route": "oral",
-      "class": "kinase_inhibitor"
+      "class": "kinase_inhibitor",
+      "pubchem_cid": 10113978,
+      "inchikey": "CUIHSIWYWATEQL-UHFFFAOYSA-N"
     },
     {
       "name": "vildagliptin",
       "smiles": "N#C[C@@H]1CCCN1C(=O)CNC12CC3CC(CC(O)(C3)C1)C2",
       "modality": "small-molecule",
       "route": "oral",
-      "class": "dpp4_inhibitor"
+      "class": "dpp4_inhibitor",
+      "pubchem_cid": 6918537,
+      "inchikey": "SYOKIDBDQMKNDQ-XWTIBIIYSA-N"
     },
     {
       "name": "octreotide",
       "smiles": "C[C@@H](O)[C@@H](CO)NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@H](N)Cc2ccccc2)C(=O)N[C@@H](Cc2ccccc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1",
       "modality": "peptide",
       "route": "iv",
-      "class": "somatostatin_peptide"
+      "class": "somatostatin_peptide",
+      "pubchem_cid": 448601,
+      "inchikey": "DEQANNDTNATYII-OULOTJBUSA-N"
     },
     {
       "name": "desmopressin",
-      "smiles": "N=C(N)CCC[C@H](NC(=O)[C@@H]1CCCN1C(=O)[C@@H]1CSSCCC(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@@H](Cc2ccccc2)C(=O)N[C@H](CCC(N)=O)C(=O)N[C@@H](CC(N)=O)C(=O)N1)C(=O)NCC(N)=O",
+      "smiles": "NC(=O)CC[C@@H]1NC(=O)[C@H](Cc2ccccc2)NC(=O)[C@H](Cc2ccc(O)cc2)NC(=O)CCSSC[C@@H](C(=O)N2CCC[C@H]2C(=O)N[C@H](CCCN=C(N)N)C(=O)NCC(N)=O)NC(=O)[C@H](CC(N)=O)NC1=O",
       "modality": "peptide",
       "route": "iv",
-      "class": "cyclic_peptide"
+      "class": "cyclic_peptide",
+      "pubchem_cid": 5311065,
+      "inchikey": "NFLWUMRGJYTJIN-PNIOQBSNSA-N"
     },
     {
       "name": "psma_617_apo",
-      "smiles": "O=C(O)CC[C@H](NC(=O)N[C@@H](CCCCNC(=O)[C@H](Cc1ccc2ccccc2c1)NC(=O)[C@H]1CC[C@H](CNC(=O)CN2CCN(CC(=O)O)CCN(CC(=O)O)CCN(CC(=O)O)CC2)CC1)C(=O)O)C(=O)O",
+      "smiles": "O=C(O)CC[C@H](NC(=O)N[C@@H](CCCCNC(=O)[C@H](Cc1ccc2ccccc2c1)NC(=O)C1CCC(CNC(=O)CN2CCN(CC(=O)O)CCN(CC(=O)O)CCN(CC(=O)O)CC2)CC1)C(=O)O)C(=O)O",
       "modality": "rlt-chelator",
       "route": "iv",
-      "class": "rlt_psma"
+      "class": "rlt_psma",
+      "pubchem_cid": 122706786,
+      "inchikey": "JBHPLHATEXGMQR-VLOIPPKDSA-N"
     },
     {
       "name": "lu_psma_617",
-      "smiles": "[Lu+3].O=C(O)CC[C@H](NC(=O)N[C@@H](CCCCNC(=O)[C@H](Cc1ccc2ccccc2c1)NC(=O)[C@H]1CC[C@H](CNC(=O)CN2CCN(CC(=O)[O-])CCN(CC(=O)[O-])CCN(CC(=O)[O-])CC2)CC1)C(=O)O)C(=O)O",
+      "smiles": "O=C([O-])CN1CCN(CC(=O)[O-])CCN(CC(=O)NCC2CCC(C(=O)N[C@@H](Cc3ccc4ccccc4c3)C(=O)NCCCC[C@H](NC(=O)N[C@@H](CCC(=O)O)C(=O)O)C(=O)O)CC2)CCN(CC(=O)[O-])CC1.[177Lu+3]",
       "modality": "rlt-chelator",
       "route": "iv",
-      "class": "rlt_psma"
+      "class": "rlt_psma",
+      "pubchem_cid": 122706785,
+      "inchikey": "RSTDSVVLNYFDHY-IOCOTODDSA-K"
     },
     {
       "name": "dotatate_apo",
-      "smiles": "C[C@@H](O)[C@H](NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@H](Cc2ccccc2)NC(=O)CN2CCN(CC(=O)O)CCN(CC(=O)O)CCN(CC(=O)O)CC2)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1)C(=O)O",
+      "smiles": "C[C@@H](O)[C@H](NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@@H](Cc2ccccc2)NC(=O)CN2CCN(CC(=O)O)CCN(CC(=O)O)CCN(CC(=O)O)CC2)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1)C(=O)O",
       "modality": "rlt-chelator",
       "route": "iv",
-      "class": "rlt_sstr2"
+      "class": "rlt_sstr2",
+      "pubchem_cid": 11170867,
+      "inchikey": "QVFLVLMYXXNJDT-CSBVGUNJSA-N"
     },
     {
       "name": "lu_dotatate",
-      "smiles": "[Lu+3].C[C@@H](O)[C@H](NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@H](Cc2ccccc2)NC(=O)CN2CCN(CC(=O)[O-])CCN(CC(=O)[O-])CCN(CC(=O)[O-])CC2)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1)C(=O)O",
+      "smiles": "C[C@@H](O)[C@H](NC(=O)[C@@H]1CSSC[C@H](NC(=O)[C@@H](Cc2ccccc2)NC(=O)CN2CCN(CC(=O)[O-])CCN(CC(=O)[O-])CCN(CC(=O)[O-])CC2)C(=O)N[C@@H](Cc2ccc(O)cc2)C(=O)N[C@H](Cc2c[nH]c3ccccc23)C(=O)N[C@@H](CCCCN)C(=O)N[C@@H]([C@@H](C)O)C(=O)N1)C(=O)O.[177Lu+3]",
       "modality": "rlt-chelator",
       "route": "iv",
-      "class": "rlt_sstr2"
+      "class": "rlt_sstr2",
+      "pubchem_cid": 76966897,
+      "inchikey": "MXDPZUIOZWKRAA-PRDSJKGBSA-K"
     },
     {
       "name": "bavdegalutamide_arv110",
-      "smiles": "Cc1cc(Cl)ccc1O[C@H]1CC[C@H](NC(=O)c2ccc(N3CCN(CC4CCN(c5ccc(N6C(=O)c7cccc(F)c7C6=O)cc5)CC4)CC3)nc2)CC1",
+      "smiles": "N#Cc1ccc(OC2CCC(NC(=O)c3ccc(N4CCC(CN5CCN(c6cc7c(cc6F)C(=O)N(C6CCC(=O)NC6=O)C7=O)CC5)CC4)nn3)CC2)cc1Cl",
       "modality": "protac",
       "route": "oral",
-      "class": "protac_ar"
+      "class": "protac_ar",
+      "pubchem_cid": 134414307,
+      "inchikey": "CLCTZVRHDOAUGJ-UHFFFAOYSA-N"
     },
     {
       "name": "vepdegestrant_arv471",
-      "smiles": "O=C1CCC(N2Cc3c(ccc(N4CCN(CC5CCN(c6ccc([C@H]7CCc8cc(O)ccc8[C@@H]7c7ccccc7)cc6)CC5)CC4)c3)C2=O)C(=O)N1",
+      "smiles": "O=C1CC[C@H](N2Cc3cc(N4CCN(CC5CCN(c6ccc([C@@H]7c8ccc(O)cc8CC[C@@H]7c7ccccc7)cc6)CC5)CC4)ccc3C2=O)C(=O)N1",
       "modality": "protac",
       "route": "oral",
-      "class": "protac_er"
+      "class": "protac_er",
+      "pubchem_cid": 134562533,
+      "inchikey": "TZZDVPMABRWKIZ-XMOGEVODSA-N"
     }
-  ]
+  ],
+  "description": "Structure controls, including clinical compounds and apo ligands. Not a regulatory approval list or a labeled activity benchmark."
 }

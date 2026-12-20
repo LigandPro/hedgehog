@@ -47,7 +47,7 @@ app = typer.Typer(
     name="funnelkit",
     help=(
         "FunnelKit — 5-axis modality-aware molecular filtering, Batch-0 calibration, "
-        "stock/CRO triage, CofoldKit/RetroKit/ADMETForge coupling, and Pareto selection."
+        "stock/CRO triage, optional external adapters, and Pareto selection."
     ),
     add_completion=False,
     no_args_is_help=True,
@@ -221,6 +221,8 @@ def doctor(
             return None
 
     tools_status = {
+        "predicate-kit": settings.resolve_executable("predicate_kit", "predicate-kit")
+        or settings.resolve_executable("predict_kit", "predict-kit"),
         "predict-kit": settings.resolve_executable("predict_kit", "predict-kit"),
         "admetforge": settings.resolve_executable("admetforge", "admetforge"),
         "retrokit": settings.resolve_executable("retrokit", "retrokit"),
@@ -300,7 +302,8 @@ def doctor(
         else "none (pass --stock-dir or FUNNELKIT_STOCK_DIR)",
     )
     table.add_row(
-        "ADMETForge Catalog", str(admet_catalog) if admet_catalog else "not configured"
+        "PredicateKit Catalog",
+        str(admet_catalog) if admet_catalog else "not configured",
     )
     for k, v in tools_status.items():
         table.add_row(f"CLI: {k}", v or "not found")
@@ -505,7 +508,7 @@ def calibrate(
         False, "--json", help="Emit JSON calibration report."
     ),
 ) -> None:
-    """3-point Batch-0 calibration: active retention, decoy enrichment, FDA drug FPR, and unique_kills_by_rule."""
+    """3-point Batch-0 calibration: active retention, decoy enrichment, reference-panel rejection, and unique_kills_by_rule."""
     try:
         report = calibrate_preset(
             actives,
@@ -535,9 +538,12 @@ def calibrate(
     console.print(
         f"[bold]Calibration ({report['preset']}):[/bold] Actives survived {act['survived']}/{act['total']} ({act['survival_rate'] * 100:.1f}%)"
     )
-    console.print(
-        f"Approved FDA ref ({fda['reference_count']} drugs): survival={fda['survival_rate'] * 100:.1f}% (FPR={fda['overall_fpr'] * 100:.1f}%)"
-    )
+    if fda["survival_rate"] is None:
+        console.print("Reference panel: insufficient matching controls.")
+    else:
+        console.print(
+            f"Reference panel ({fda['reference_count']} structures): survival={fda['survival_rate']:.1%}, rejection={fda['overall_fpr']:.1%}"
+        )
     if report["decoys"]:
         dec = report["decoys"]
         console.print(
@@ -613,10 +619,15 @@ def run(
         "--patent-table",
         help="Optional patent compounds file for nearest-neighbor similarity.",
     ),
+    predicate_endpoint: list[str] | None = typer.Option(
+        None,
+        "--predicate-endpoint",
+        help="Request one local PredicateKit endpoint instead of the route panel. Repeat for multiple endpoints.",
+    ),
     crosscheck: str | None = typer.Option(
         None,
         "--crosscheck",
-        help="Comma-separated optional oracles: admetforge,retrokit,posebusters.",
+        help="Comma-separated optional oracles: predicate-kit (aliases: predict-kit, admetforge),retrokit,posebusters.",
     ),
     pose_sdf: str | None = typer.Option(
         None, "--pose-sdf", help="Optional 3D SDF pose file for PoseBusters crosscheck."
@@ -643,10 +654,15 @@ def run(
     overwrite: bool = typer.Option(
         False, "--overwrite", help="Allow overwriting a non-empty output directory."
     ),
+    standalone: bool = typer.Option(
+        False,
+        "--standalone",
+        help="Ignore site settings, inventories and external tools.",
+    ),
     resume: bool = typer.Option(
         False,
         "--resume",
-        help="Return existing completed run if manifest and registry already exist.",
+        help="Reuse an intact local result only when inputs, settings and version match.",
     ),
     json_out: bool = typer.Option(
         False, "--json", help="Emit manifest JSON to stdout."
@@ -672,6 +688,7 @@ def run(
             reference_actives_path=reference_actives,
             patent_table_path=patent_table,
             crosschecks=checks,
+            predicate_endpoints=predicate_endpoint,
             pose_sdf_path=pose_sdf,
             sample_size=sample_size,
             lilly_backend=lilly_backend,
@@ -680,6 +697,7 @@ def run(
             site_config=site_config,
             overwrite=overwrite,
             resume=resume,
+            standalone=standalone,
         )
     except Exception as exc:
         console.print(f"[red]Error:[/red] {exc}")

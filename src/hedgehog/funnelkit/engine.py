@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import platform
 import sys
 from collections import Counter
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
-from rdkit import Chem, RDLogger
+from rdkit import Chem, RDLogger, rdBase
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from hedgehog.funnelkit import __version__
@@ -27,6 +29,7 @@ from hedgehog.funnelkit.crosscheck import (
     run_posebusters_crosscheck,
     run_retrokit_crosscheck,
 )
+from hedgehog.funnelkit.identity import read_registry, validate_ids
 from hedgehog.funnelkit.lilly_compat import resolve_lilly_backend
 from hedgehog.funnelkit.medchem_scores import compute_physichem_and_medchem_scores
 from hedgehog.funnelkit.modality import detect_modality
@@ -116,7 +119,9 @@ def load_input_records(
                     }
                 )
                 continue
-            props = mol.GetPropsAsDict(includePrivate=False, includeComputed=False)
+            props = mol.GetPropsAsDict(
+                includePrivate=False, includeComputed=False, autoConvertStrings=False
+            )
             name = mol.GetProp("_Name").strip() if mol.HasProp("_Name") else ""
             mol_idx = str(
                 props.get("mol_idx")
@@ -170,7 +175,7 @@ def load_input_records(
         return records
 
     sep = "\t" if ext == "tsv" else ","
-    df = pd.read_csv(file_path, sep=sep, keep_default_na=False)
+    df = pd.read_csv(file_path, sep=sep, keep_default_na=False, dtype=str)
     lower_cols = {c.lower(): c for c in df.columns}
     smi_col = (
         lower_cols.get("smiles")
@@ -178,7 +183,9 @@ def load_input_records(
         or lower_cols.get("smiles_std")
     )
     if smi_col is None and len(df.columns) == 1:
-        df = pd.read_csv(file_path, sep=sep, header=None, keep_default_na=False)
+        df = pd.read_csv(
+            file_path, sep=sep, header=None, keep_default_na=False, dtype=str
+        )
         df.columns = ["smiles"]
         smi_col = "smiles"
         lower_cols = {"smiles": "smiles"}
@@ -730,6 +737,21 @@ def inspect_molecules(
     }
 
 
+def _digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(1048576), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _run_outputs(directory: Path) -> dict[str, str]:
+    names = ["policy.toml", "molecules.csv", "survived.csv", "rejected.csv"]
+    if (directory / "molecules.parquet").is_file():
+        names.append("molecules.parquet")
+    return {name: _digest(directory / name) for name in names}
+
+
 def run_funnel(
     mols_path: str | Path,
     out_dir: str | Path,
@@ -746,6 +768,7 @@ def run_funnel(
     reference_actives_path: str | Path | None = None,
     patent_table_path: str | Path | None = None,
     crosschecks: list[str] | None = None,
+    predicate_endpoints: list[str] | None = None,
     pose_sdf_path: str | Path | None = None,
     sample_size: int | None = None,
     lilly_backend: str = "auto",
@@ -754,11 +777,73 @@ def run_funnel(
     site_config: str | Path | None = None,
     overwrite: bool = False,
     resume: bool = False,
+    standalone: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Execute the deterministic 5-axis FunnelKit pipeline and return (exit_code, manifest)."""
     started_at = datetime.now(timezone.utc)
-    settings = load_settings(site_config)
+    predictor_names = {
+        "predicate-kit",
+        "predict-kit",
+        "predicatekit",
+        "predictkit",
+        "admetforge",
+    }
+    requested = [
+        name.strip().lower()
+        for name in crosschecks or []
+        if name.strip().lower() in predictor_names
+    ]
+    if len(requested) > 1 or (predicate_endpoints and not requested):
+        raise ValueError(
+            "Select exactly one predictor with --crosscheck predicate-kit."
+        )
+    if standalone and (crosschecks or stock_dir or site_config):
+        raise ValueError(
+            "--standalone cannot be combined with external checks, stocks or site config."
+        )
+    if resume and overwrite:
+        raise ValueError("Choose only one of --resume and --overwrite.")
+    settings = FunnelKitSettings() if standalone else load_settings(site_config)
     eff_lilly = resolve_lilly_backend(lilly_backend)
+    inventory = None if standalone else settings.resolve_stock_dir(stock_dir)
+    prices = None if standalone else settings.resolve_buyables_sqlite()
+    reusable = not (crosschecks or inventory or prices)
+    inputs = [
+        mols_path,
+        policy_path,
+        reference_actives_path,
+        patent_table_path,
+        pose_sdf_path,
+        site_config,
+    ]
+    request = [
+        __version__,
+        rdBase.rdkitVersion,
+        platform.system(),
+        eff_lilly,
+        lilly_backend,
+        [(str(Path(p).resolve()), _digest(Path(p))) if p else None for p in inputs],
+        asdict(settings),
+        standalone,
+        preset_name,
+        modality_override,
+        route,
+        stage,
+        assay,
+        commercial_only,
+        allow_warheads,
+        exempt_smarts,
+        sample_size,
+        tanimoto_radius,
+        crosschecks or [],
+        predicate_endpoints,
+        str(inventory),
+        str(prices),
+        str(stock_dir),
+    ]
+    signature = hashlib.sha256(
+        json.dumps(request, sort_keys=True, default=str).encode()
+    ).hexdigest()
 
     out_path = Path(out_dir).expanduser().resolve()
     manifest_path = out_path / "manifest.json"
@@ -766,6 +851,15 @@ def run_funnel(
     if out_path.exists() and any(out_path.iterdir()):
         if resume and manifest_path.is_file() and registry_csv.is_file():
             existing = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if (
+                not reusable
+                or existing.get("exit_code") != EXIT_OK
+                or existing.get("request_digest") != signature
+                or existing.get("output_digests") != _run_outputs(out_path)
+            ):
+                raise ValueError(
+                    "Cannot resume changed, external, incomplete or unverified run. Choose a fresh --out."
+                )
             existing["resumed_from_cache"] = True
             return int(existing.get("exit_code", EXIT_OK)), existing
         if not overwrite:
@@ -775,6 +869,9 @@ def run_funnel(
     out_path.mkdir(parents=True, exist_ok=True)
 
     records = load_input_records(mols_path)
+    if not records:
+        raise ValueError("No molecule records in input")
+    validate_ids(record["mol_idx"] for record in records)
     total_input = len(records)
     if sample_size is not None and sample_size > 0 and len(records) > sample_size:
         records = records[:sample_size]
@@ -789,7 +886,7 @@ def run_funnel(
         commercial_only=commercial_only,
         allow_warheads=allow_warheads,
         exempt_smarts=exempt_smarts,
-        probe_smiles=[r["smiles_raw"] for r in records[:200]],
+        probe_smiles=[r["smiles_raw"] for r in records],
     )
 
     effective_bounds = dict(policy.descriptor_bounds)
@@ -825,8 +922,8 @@ def run_funnel(
                 ref_smiles_pairs.append((f"patent:{r['mol_idx']}", r["smiles_raw"]))
 
     stock_index = StockCatalogIndex(
-        stock_dir=settings.resolve_stock_dir(stock_dir),
-        buyables_sqlite=settings.resolve_buyables_sqlite(),
+        stock_dir=inventory,
+        buyables_sqlite=prices,
     ).load()
 
     parsed = []
@@ -1111,16 +1208,17 @@ def run_funnel(
         key = check.strip().lower()
         if not key:
             continue
-        if key == "admetforge":
+        if key in predictor_names:
             df, rep = run_admetforge_crosscheck(
                 df,
                 settings,
                 route=policy.route,
                 modality=policy.modality,
                 commercial_only=policy.commercial_only,
+                source="auto" if key == "admetforge" else "local",
+                endpoints=predicate_endpoints,
             )
             if rep.get("status") == "ok" and "admet_logd74" in df.columns:
-                # Recompute composite_score after ADMETForge updates PFI / CNS MPO
                 new_scores: list[float] = []
                 for _, r_row in df.iterrows():
                     if bool(r_row.get("survived", False)):
@@ -1130,9 +1228,10 @@ def run_funnel(
                     else:
                         new_scores.append(0.0)
                 df["composite_score"] = new_scores
+            rep["oracle"] = "admetforge" if key == "admetforge" else "predicate-kit"
             crosscheck_reports.append(rep)
             if rep.get("status") == "degraded":
-                degraded_oracles.append("admetforge")
+                degraded_oracles.append(rep["oracle"])
         elif key == "retrokit":
             df, rep = run_retrokit_crosscheck(df, settings)
             crosscheck_reports.append(rep)
@@ -1219,6 +1318,9 @@ def run_funnel(
     exit_code = EXIT_PARTIAL if degraded_oracles else EXIT_OK
     finished_at = datetime.now(timezone.utc)
     manifest: dict[str, Any] = {
+        "request_digest": signature,
+        "output_digests": _run_outputs(out_path),
+        "standalone": standalone,
         "schema_version": MANIFEST_SCHEMA_VERSION,
         "funnelkit_version": __version__,
         "exit_code": exit_code,
@@ -1475,6 +1577,7 @@ def calibrate_preset(
         "actives": actives_report,
         "decoys": decoys_report,
         "approved_drugs_benchmark": {
+            "interpretation": "Structural control rejection only; includes clinical and apo compounds. Not a validated false-positive rate.",
             "benchmark_status": "ok"
             if len(fda_recs) >= 4
             else "insufficient_reference_set",
@@ -1529,7 +1632,7 @@ def select_candidates(
     if not src.is_file():
         raise FileNotFoundError(f"Registry file not found: {src}")
 
-    df = pd.read_parquet(src) if src.suffix.lower() == ".parquet" else pd.read_csv(src)
+    df = read_registry(src)
     if pareto:
         selected = select_pareto_shortlist(
             df,

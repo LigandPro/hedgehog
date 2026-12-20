@@ -202,12 +202,12 @@ def estimate_prob_in_window(
     return max(0.0, min(1.0, p_high - p_low))
 
 
-def _row_mol_id(row: dict[str, Any], fallback_idx: int) -> str:
+def _row_mol_id(row: dict[str, Any], fallback_idx: int | None) -> str | None:
     for key in ("row_id", "mol_id", "mol_idx", "id"):
         val = row.get(key)
         if val is not None and str(val).strip() != "":
             return str(val)
-    return str(fallback_idx)
+    return str(fallback_idx) if fallback_idx is not None else None
 
 
 def _worst_ood_zone(zones: list[str]) -> str | None:
@@ -349,6 +349,10 @@ def _parse_predict_kit_rows(
             batch_shift_status=shift_flag,
         )
         out[mol_id] = {
+            "admet_ranking_eligible": len(ood_zones) == len(items)
+            and _is_in_domain_zone(worst_zone)
+            and not any_abstain
+            and str(shift_flag).lower() != "shifted",
             "admet_logd74": round(logd_val, 3) if logd_val is not None else None,
             "admet_logd74_lower_90": round(logd_lo, 3) if logd_lo is not None else None,
             "admet_logd74_upper_90": round(logd_hi, 3) if logd_hi is not None else None,
@@ -384,6 +388,7 @@ def apply_admetforge_predictions(
     pred_map = _parse_predict_kit_rows(rows, windows)
     out = df.copy()
     fields = (
+        "admet_ranking_eligible",
         "admet_logd74",
         "admet_logd74_lower_90",
         "admet_logd74_upper_90",
@@ -408,11 +413,14 @@ def apply_admetforge_predictions(
         "rlt-chelator",
     }
 
-    # Refine CNS MPO, GSK PFI, and PFI risk tier using real ADMETForge logD7.4 wherever available
     if "admet_logd74" in out.columns and "n_arom_rings" in out.columns:
         for idx, row in out.iterrows():
             ld = row.get("admet_logd74")
-            if pd.notna(ld):
+            if (
+                pd.notna(ld)
+                and row.get("admet_ranking_eligible")
+                and not row["admet_oral_advisory_only"]
+            ):
                 ld_f = float(ld)
                 if pd.notna(row.get("n_arom_rings")):
                     pfi_val = round(ld_f + float(row["n_arom_rings"]), 3)
@@ -441,6 +449,40 @@ def apply_admetforge_predictions(
     return out
 
 
+def _validate_prediction_rows(
+    rows: list[dict[str, Any]], submitted: dict[str, str], endpoints: list[str]
+) -> None:
+    remaining = {(mid, ep) for mid in submitted for ep in endpoints}
+    received = set()
+    for row in rows:
+        mid = _row_mol_id(row, None)
+        if mid is None or mid not in submitted:
+            raise ValueError("Unknown or missing prediction ID")
+        ep = str(row.get("endpoint_id") or row.get("endpoint") or "")
+        if endpoints:
+            if (mid, ep) not in remaining:
+                raise ValueError("Unexpected or duplicate endpoint for prediction ID")
+            remaining.remove((mid, ep))
+            if not row.get("abstain") and not any(
+                row.get(field) is not None and math.isfinite(float(row[field]))
+                for field in ("prediction", "calibrated_probability")
+            ):
+                raise ValueError("Missing prediction without explicit abstention")
+        if row.get("inchikey") or row.get("input_smiles"):
+            mol = Chem.MolFromSmiles(submitted[mid])
+            if mol is None or (
+                row.get("inchikey") and Chem.MolToInchiKey(mol) != row["inchikey"]
+            ):
+                raise ValueError("Structure mismatch for prediction ID")
+            if row.get("input_smiles"):
+                echoed = Chem.MolFromSmiles(row["input_smiles"])
+                if echoed is None or Chem.MolToSmiles(mol) != Chem.MolToSmiles(echoed):
+                    raise ValueError("Input structure mismatch for prediction ID")
+        received.add(mid)
+    if remaining or received != set(submitted):
+        raise ValueError("Incomplete prediction IDs or endpoints")
+
+
 def run_admetforge_crosscheck(
     df: pd.DataFrame,
     settings: FunnelKitSettings,
@@ -456,16 +498,20 @@ def run_admetforge_crosscheck(
     timeout_s: int = 300,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Invoke ADMETForge predict-kit v2 on surviving shortlist; soft-degrade cleanly if unavailable."""
-    predict_kit_exe = settings.resolve_executable("predict_kit", "predict-kit")
+    predict_kit_exe = settings.resolve_executable(
+        "predicate_kit", "predicate-kit"
+    ) or settings.resolve_executable("predict_kit", "predict-kit")
     legacy_exe = settings.resolve_executable("admetforge", "admetforge")
-    exe = predict_kit_exe or legacy_exe
+    exe = predict_kit_exe or (legacy_exe if source != "local" else None)
     catalog = settings.resolve_admetforge_catalog(catalog_dir)
-    eff_server = server_url or os.environ.get("ADMETFORGE_API_URL")
+    eff_server = server_url or (
+        os.environ.get("ADMETFORGE_API_URL") if source != "local" else None
+    )
     if not exe:
         return df, {
             "oracle": "admetforge",
             "status": "degraded",
-            "reason": "Neither predict-kit nor admetforge CLI found on host PATH or site config",
+            "reason": "No compatible predictor installed for the requested mode",
         }
 
     survived = df[df["survived"].astype(bool)] if "survived" in df.columns else df
@@ -525,6 +571,8 @@ def run_admetforge_crosscheck(
                 "--output",
                 str(out_json),
             ]
+            if source == "local":
+                cmd.append("--offline")
             if commercial_only:
                 cmd.append("--commercial-only")
             if catalog:
@@ -552,8 +600,11 @@ def run_admetforge_crosscheck(
             ]
 
         try:
+            env = os.environ.copy()
+            if source == "local":
+                env.pop("ADMETFORGE_API_URL", None)
             proc = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=timeout_s
+                cmd, capture_output=True, text=True, timeout=timeout_s, env=env
             )
             if proc.returncode != 0 or not out_json.is_file():
                 return df, {
@@ -562,13 +613,17 @@ def run_admetforge_crosscheck(
                     "cli": exe,
                     "reason": (
                         proc.stderr or proc.stdout or f"exit_code={proc.returncode}"
-                    ).strip()[:300],
+                    ).strip()[-480:],
                 }
             raw = json.loads(out_json.read_text(encoding="utf-8"))
             rows = (
                 raw
                 if isinstance(raw, list)
                 else raw.get("predictions", raw.get("rows", []))
+            )
+            submitted = dict(zip(survived["mol_idx"].astype(str), smiles_to_score))
+            _validate_prediction_rows(
+                rows, submitted, req_endpoints if predict_kit_exe else []
             )
             out_df = apply_admetforge_predictions(
                 df, rows, route=route, modality=modality
@@ -593,6 +648,12 @@ def run_admetforge_crosscheck(
                 "commercial_only": commercial_only,
                 "endpoints": req_endpoints,
                 "n_scored": len({_row_mol_id(r, i) for i, r in enumerate(rows)}),
+                "n_eligible_for_ranking": int(
+                    (
+                        out_df["admet_ranking_eligible"].eq(True)
+                        & ~out_df["admet_oral_advisory_only"]
+                    ).sum()
+                ),
                 "n_out_of_domain": n_ood,
                 "n_abstained": n_abstain,
                 "n_batch_shifted": n_shift,

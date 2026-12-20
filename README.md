@@ -85,7 +85,7 @@ uv run funnelkit run --mols candidates.csv --out results/triage --preset hit-tri
 uv run funnelkit select results/triage --n 24 --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist
 ```
 
-This avoids docking and retrosynthesis. Use it as the first validation that the
+No other Kit is required. Add `--standalone` to `funnelkit run` to ignore site inventories and external providers. Use unique text IDs and fresh output directories. Use this as the first validation that the
 local environment, bundled examples, descriptor calculation, and structural
 filters are working.
 

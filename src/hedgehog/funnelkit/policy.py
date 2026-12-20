@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import heapq
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -407,7 +409,7 @@ def _family_modes_for_context(
         else "flag_counterscreen"
     )
     rationales["developability_risk"] = (
-        "Ionization class, CAD/phospholipidosis, hERG proxy, GSK PFI, and phototoxicity guide ranking and ADMETForge predict-kit escalation."
+        "Ionization class, CAD/phospholipidosis, hERG proxy, GSK PFI, and phototoxicity guide ranking and optional PredicateKit escalation."
     )
 
     # 6. Synthesis & CRO feasibility (DSC, 1,2,3-oxadiazole, aryl-TMS, atropisomerism, SFC, stock)
@@ -590,7 +592,12 @@ def infer_batch_modality(
     mod_counts: Counter[str] = Counter()
     warhead_counts: Counter[str] = Counter()
     probed = 0
-    for smi in smiles_list:
+    sample = heapq.nsmallest(
+        max_probe,
+        (s for s in smiles_list if s and s.strip()),
+        key=lambda s: hashlib.sha256(s.encode()).digest(),
+    )
+    for smi in sample:
         if not smi or not smi.strip():
             continue
         mol = Chem.MolFromSmiles(smi.strip())
