@@ -16,6 +16,7 @@ from rdkit import Chem
 from rdkit.Chem import AllChem
 from rdkit.Chem.MolStandardize import rdMolStandardize
 
+from hedgehog.funnelkit.identity import read_registry
 from hedgehog.funnelkit.modality import (
     ALL_METAL_SYMBOLS,
     RLT_CHELATOR_SMARTS,
@@ -65,6 +66,29 @@ _WATER_AND_BUFFER_RESNAMES: frozenset[str] = frozenset(
 )
 
 
+def _export_names(pool: pd.DataFrame) -> dict[str, str]:
+    names = {
+        mid: "".join(c if c.isalnum() or c in "._-" else "_" for c in mid)[:80]
+        for mid in pool["mol_idx"]
+    }
+    if len({v.casefold() for v in names.values()}) != len(names):
+        raise ValueError(
+            "Molecule IDs collide after filename normalization. Use distinct IDs."
+        )
+    return names
+
+
+def _merge_results(
+    df: pd.DataFrame, cols: tuple[str, ...], results: dict[str, dict[str, Any]]
+) -> None:
+    for col in cols:
+        previous = df[col].tolist() if col in df else [None] * len(df)
+        df[col] = [
+            results[mid].get(col) if mid in results else old
+            for mid, old in zip(df["mol_idx"], previous)
+        ]
+
+
 def _load_registry(source_path: str | Path) -> tuple[Path, pd.DataFrame]:
     src = Path(source_path).expanduser().resolve()
     if src.is_dir():
@@ -74,7 +98,7 @@ def _load_registry(source_path: str | Path) -> tuple[Path, pd.DataFrame]:
         src = candidate
     if not src.is_file():
         raise FileNotFoundError(f"FunnelKit registry not found: {src}")
-    df = pd.read_parquet(src) if src.suffix.lower() == ".parquet" else pd.read_csv(src)
+    df = read_registry(src)
     return src, df
 
 
@@ -389,6 +413,7 @@ def export_for_cofoldkit(
             except Exception:
                 af3_template_doc = None
 
+    names = _export_names(pool)
     ligands_rows: list[dict[str, Any]] = []
     batch_rows: list[dict[str, Any]] = []
     for _, row in pool.iterrows():
@@ -404,9 +429,7 @@ def export_for_cofoldkit(
             "seeds": str(seeds),
         }
         if af3_template_doc is not None and af3_inputs_dir is not None:
-            safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in mid)[
-                :80
-            ]
+            safe_name = names[mid]
             merged_path = af3_inputs_dir / f"{safe_name}.json"
             merged_doc = _merge_ligand_into_af3_json(af3_template_doc, mid, smi)
             merged_path.write_text(
@@ -857,6 +880,9 @@ def ingest_cofoldkit(
         mol_id = str(
             rep.get("id") or rep.get("mol_idx") or rep.get("name") or rf.parent.name
         )
+        if mol_id not in ref_smi_by_id or mol_id in parsed_by_id:
+            degraded_reasons.append(f"{mol_id}:unknown_or_duplicate_id")
+            continue
         engines_raw = rep.get("engines") or rep.get("models")
         samples_raw = rep.get("samples") or []
         engines_ok: list[str] = []
@@ -1033,6 +1059,9 @@ def ingest_cofoldkit(
                 except Exception:
                     pb_pass = None
 
+        if ik27_preserved is False:
+            degraded_reasons.append(f"{mol_id}:structure_mismatch")
+            continue
         if engines_failed:
             degraded_reasons.append(f"{mol_id}:failed_engines={engines_failed}")
 
@@ -1097,12 +1126,7 @@ def ingest_cofoldkit(
         "cofold_posebusters_pass",
         "cofold_structure_path",
     )
-    for col in cols:
-        out[col] = (
-            out["mol_idx"]
-            .astype(str)
-            .map(lambda k, c=col: parsed_by_id.get(k, {}).get(c))
-        )
+    _merge_results(out, cols, parsed_by_id)
 
     cofold_le: list[float | None] = []
     cofold_lle: list[float | None] = []
@@ -1134,7 +1158,11 @@ def ingest_cofoldkit(
     out["cofold_le"] = cofold_le
     out["cofold_lle"] = cofold_lle
 
-    saved = _save_registry(src_path, out)
+    saved = (
+        _save_registry(src_path, out)
+        if parsed_by_id
+        else {"registry_csv": str(src_path)}
+    )
     burette_json = src_path.parent / "burette_structures.json"
     burette_files.sort(
         key=lambda x: (x["cofold_pic50"] is not None, x["cofold_pic50"] or -999.0),
@@ -1189,6 +1217,11 @@ def export_for_retrokit(
     specs_dir = out_p / "specs"
     specs_dir.mkdir(parents=True, exist_ok=True)
 
+    names = _export_names(pool)
+    if any(specs_dir.glob("*.yaml")):
+        raise FileExistsError(
+            "Choose a fresh export directory; existing jobs would be mixed."
+        )
     spec_files: list[str] = []
     spps_rows: list[dict[str, Any]] = []
     in_stock_skipped: list[str] = []
@@ -1265,7 +1298,7 @@ def export_for_retrokit(
             )
 
         spec = {
-            "name": mid[:120],
+            "name": mid,
             "smiles": target_smi,
             "engine": engine,
             "max_transforms": int(max_transforms),
@@ -1278,7 +1311,7 @@ def export_for_retrokit(
             "max_replan_rounds": 2,
             "options": extra_opts,
         }
-        safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in mid)[:80]
+        safe_name = names[mid]
         spec_path = specs_dir / f"{safe_name}.yaml"
         spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
         spec_files.append(str(spec_path))
@@ -1288,6 +1321,11 @@ def export_for_retrokit(
         spps_csv = out_p / "spps_candidates.csv"
         pd.DataFrame(spps_rows).to_csv(spps_csv, index=False)
 
+    with (out_p / "targets.tsv").open("w", encoding="utf-8") as stream:
+        for spec_file in spec_files:
+            spec_path = Path(spec_file)
+            target = yaml.safe_load(spec_path.read_text(encoding="utf-8"))["smiles"]
+            stream.write(f"{spec_path.stem}\t{target}\n")
     batch_script = out_p / "run_retrokit_cluster.sh"
     script_lines = [
         "#!/usr/bin/env bash",
@@ -1299,21 +1337,16 @@ def export_for_retrokit(
         "  exit 1",
         "fi",
         'RETROKIT_BIN="${RETROKIT_BIN:-retrokit}"',
-        'PRECEDENTS_DB="${RETROKIT_PRECEDENTS_DB:-/mnt/ligandpro/shared_storage/retrokit-releases/2026-12-12/precedents/ord_uspto.sqlite}"',
-        'CHECK_IMAGE="${RETROKIT_CHECK_IMAGE:-retrokit-reaction-checks:latest}"',
-        f'SPECS_DIR="{specs_dir}"',
-        f'OUT_DIR="{out_p / "reports"}"',
-        'mkdir -p "$OUT_DIR"',
-        'for spec in "$SPECS_DIR"/*.yaml; do',
-        '  [[ -f "$spec" ]] || continue',
-        '  name="$(basename "$spec" .yaml)"',
-        '  target_dir="$OUT_DIR/$name"',
-        '  mkdir -p "$target_dir"',
-        '  "$RETROKIT_BIN" plan "$spec" --out "$target_dir/routes.json"',
-        '  "$RETROKIT_BIN" postprocess "$target_dir/routes.json" --precedents "$PRECEDENTS_DB" --out "$target_dir/routes_scored.json"',
-        '  "$RETROKIT_BIN" check "$target_dir/routes_scored.json" --image "$CHECK_IMAGE" --out "$target_dir/routes_checked.json"',
-        '  "$RETROKIT_BIN" report "$target_dir/routes_checked.json" --out "$target_dir/report.json"',
-        "done",
+        'PRECEDENTS_DB="${RETROKIT_PRECEDENTS_DB:?Set RETROKIT_PRECEDENTS_DB}"',
+        'CHECK_IMAGE="${RETROKIT_CHECK_IMAGE:?Set RETROKIT_CHECK_IMAGE}"',
+        'BASE="$(cd "$(dirname "$0")" && pwd)"',
+        "while IFS=$'\\t' read -r name target; do",
+        '  target_dir="$BASE/reports/$name"',
+        '  test -s "$target_dir/routes.json" || { echo "Supply external planner routes for $name" >&2; exit 1; }',
+        '  "$RETROKIT_BIN" postprocess --routes "$target_dir/routes.json" --precedents "$PRECEDENTS_DB" --output "$target_dir/routes_checked.json"',
+        '  "$RETROKIT_BIN" check --routes "$target_dir/routes_checked.json" --image "$CHECK_IMAGE"',
+        '  "$RETROKIT_BIN" report --routes "$target_dir/routes_checked.json" --target "$target" --output "$target_dir/report.json"',
+        'done < "$BASE/targets.tsv"',
     ]
     batch_script.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
     try:
@@ -1324,6 +1357,7 @@ def export_for_retrokit(
     manifest = {
         "target_tool": "retrokit",
         "source_registry": str(src_path),
+        "external_planner_required": True,
         "casp_specs_exported": len(spec_files),
         "spps_bypassed_count": len(spps_rows),
         "in_stock_skipped_count": len(in_stock_skipped),
@@ -1354,26 +1388,25 @@ def ingest_retrokit(
 
     report_files = [rk_p] if rk_p.is_file() else sorted(rk_p.rglob("*.json"))
     mol_id_set = set(df["mol_idx"].astype(str))
-    smi_to_id: dict[str, str] = {}
-    ik27_to_id: dict[str, str] = {}
+    targets: dict[str, set[str]] = {}
     for _, row in df.iterrows():
         mid = str(row["mol_idx"])
-        smi = str(row.get("smiles_std") or row.get("smiles_raw") or "")
-        if smi:
-            smi_to_id[smi] = mid
-        if pd.notna(row.get("inchikey_27")):
-            ik27_to_id[str(row["inchikey_27"])] = mid
-        mod = str(row.get("modality") or "").lower()
-        if mod in {"rlt_chelator", "rlt-chelator", "organometallic"} and smi:
-            vec_smi, _note = strip_rlt_chelator_to_vector(smi)
-            if vec_smi and vec_smi != smi:
-                smi_to_id.setdefault(vec_smi, mid)
-                vm = Chem.MolFromSmiles(vec_smi)
-                if vm is not None:
-                    try:
-                        ik27_to_id.setdefault(Chem.MolToInchiKey(vm), mid)
-                    except Exception:
-                        pass
+        smi = row.get("smiles_std")
+        if pd.isna(smi) or not smi:
+            continue
+        options = [str(smi)]
+        if str(row.get("modality")).lower() in {
+            "rlt_chelator",
+            "rlt-chelator",
+            "organometallic",
+        }:
+            vector, _ = strip_rlt_chelator_to_vector(str(smi))
+            if vector:
+                options.append(vector)
+        for option in options:
+            mol = Chem.MolFromSmiles(option)
+            if mol is not None:
+                targets.setdefault(Chem.MolToSmiles(mol), set()).add(mid)
 
     parsed_by_id: dict[str, dict[str, Any]] = {}
     silent_failures: list[dict[str, Any]] = []
@@ -1392,22 +1425,33 @@ def ingest_retrokit(
         reports_loaded += 1
         summary = doc.get("summary") or {}
         target_smi = doc.get("target_smiles")
-        mol_id: str | None = None
-        if isinstance(doc.get("parameters"), dict) and doc["parameters"].get("name"):
-            cand = str(doc["parameters"]["name"])
-            if cand in mol_id_set:
-                mol_id = cand
-        if mol_id is None and target_smi:
-            t_mol = Chem.MolFromSmiles(str(target_smi))
-            if t_mol is not None:
-                t_can = Chem.MolToSmiles(t_mol, isomericSmiles=True, canonical=True)
-                t_ik = Chem.MolToInchiKey(t_mol)
-                mol_id = smi_to_id.get(t_can) or ik27_to_id.get(t_ik)
-        if mol_id is None and rf.stem in mol_id_set:
-            mol_id = rf.stem
-        if mol_id is None and rf.parent.name in mol_id_set:
-            mol_id = rf.parent.name
-        if mol_id is None:
+        params = doc.get("parameters")
+        name = params.get("name") if isinstance(params, dict) else None
+        target = (
+            Chem.MolFromSmiles(target_smi)
+            if isinstance(target_smi, str) and target_smi
+            else None
+        )
+        matches = (
+            targets.get(Chem.MolToSmiles(target), set())
+            if target is not None
+            else set()
+        )
+        hints = {token for token in (rf.stem, rf.parent.name) if token in mol_id_set}
+        if name is not None:
+            hints.add(str(name))
+        candidates = matches & hints if hints else matches
+        if len(hints) > 1 or len(candidates) != 1:
+            silent_failures.append(
+                {
+                    "report": str(rf),
+                    "issues": ["missing_ambiguous_or_conflicting_target"],
+                }
+            )
+            continue
+        mol_id = next(iter(candidates))
+        if mol_id in parsed_by_id:
+            silent_failures.append({"report": str(rf), "issues": ["duplicate_report"]})
             continue
 
         routes_total = int(summary.get("routes_total", 0) or 0)
@@ -1469,15 +1513,14 @@ def ingest_retrokit(
         "retro_round_trip_pass_rate",
         "retro_audit_issues",
     )
-    for col in cols:
-        out[col] = (
-            out["mol_idx"]
-            .astype(str)
-            .map(lambda k, c=col: parsed_by_id.get(k, {}).get(c))
-        )
+    _merge_results(out, cols, parsed_by_id)
 
-    saved = _save_registry(src_path, out)
-    exit_code = 2 if (silent_failures or reports_loaded == 0) else 0
+    saved = (
+        _save_registry(src_path, out)
+        if parsed_by_id
+        else {"registry_csv": str(src_path)}
+    )
+    exit_code = 2 if (silent_failures or not parsed_by_id) else 0
     report_summary = {
         "tool": "retrokit",
         "status": "degraded" if exit_code != 0 else "ok",

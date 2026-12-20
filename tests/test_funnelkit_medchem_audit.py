@@ -307,7 +307,6 @@ def test_preset_aliases_policy_toml_preservation_and_fda_calibration(tmp_path: P
     assert pol.family_modes["developability_risk"] == "off"
     assert pol.ranking_weights == {"qed": 0.8, "stock_bonus": 0.2}
 
-    # Verified FDA reference structures & 0% FPR on calibrated presets
     ref_path = (
         Path(__file__).resolve().parents[1]
         / "src/hedgehog/funnelkit/data/approved_drugs_ref.json"
@@ -399,7 +398,9 @@ def test_admetforge_v2_contract_and_bernoulli_probabilities():
     assert bool(out.iloc[0]["admet_high_conf_in_domain_tox"]) is True
     assert out.iloc[1]["admet_ood_zone"] == "Severe-OOD"
     assert "ood" in str(out.iloc[1]["admet_policy_bucket"]).lower()
-    assert out.iloc[1]["pfi"] == 7.5 and out.iloc[1]["pfi_risk_tier"] == "high"
+    assert out.iloc[1]["admet_logd74"] == 4.5
+    assert not out.iloc[1]["admet_ranking_eligible"]
+    assert out.iloc[1]["pfi"] == 6.5 and out.iloc[1]["pfi_risk_tier"] == "moderate"
 
 
 def test_cofoldkit_v2_cif_pocket_rmsd_and_retrokit_contracts(tmp_path: Path):

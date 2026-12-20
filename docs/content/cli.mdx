@@ -367,7 +367,7 @@ FunnelKit is the agent-oriented CLI bundled alongside `hedgehog` and `hedge`. It
 | Command | Purpose |
 |---------|---------|
 | `funnelkit doctor` | Inspect environment, cross-platform rules, stock catalogues, site config (`funnelkit.toml`), and neighboring Kit CLIs |
-| `funnelkit presets` | List and inspect modality/stage presets (`hit-triage`, `lead-opt`, `fragment-ro3`, `covalent`, `macrocycle-bro5`, `peptide-rlt`, `cns`, `gen-audit`) |
+| `funnelkit presets` | List and inspect modality/stage presets (`hit-triage`, `hts-triage`, `lead-opt`, `fragment-ro3`, `covalent`, `macrocycle-bro5`, `peptide-rlt`, `cns`, `gen-audit`) |
 | `funnelkit inspect` | Instant zero-folder inspection of SMILES or molecule files with atom-indexed alerts, stock hits, and CRO red flags |
 | `funnelkit calibrate` | Batch-0 calibration on known actives and optional decoys, reporting retention, enrichment, and rules cutting actives |
 | `funnelkit run` | Deterministic pipeline run writing `molecules.csv`, `survived.csv`, `rejected.csv`, and `manifest.json` with exit codes `0` (ok), `2` (partial/degraded oracle), `1` (error) |
@@ -381,3 +381,15 @@ uv run funnelkit calibrate --actives actives.csv --decoys decoys.csv --preset hi
 uv run funnelkit run --mols candidates.csv --out results/triage --preset hit-triage
 uv run funnelkit select results/triage --n 24 --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist
 ```
+
+### Independent filtering and optional adapters
+
+No neighboring Kit is installed or executed by default. Use `funnelkit run --standalone` to ignore site configuration, inventories and external providers, including on shared hosts. This flag cannot be combined with explicit stocks, site settings or crosschecks.
+
+Use unique text IDs (`mol_idx,smiles`). Repeated structures and repeated IDs are different: the former are tracked as duplicates within a model; the latter stop the run. Separate mixed modalities. Automatic detection uses an order-independent sample and still chooses a single profile per batch. For measured hits use `hts-triage`; for generated compounds use `gen-audit`. Calibration uses a PubChem-linked structural control panel including investigational and apo structures. Its rejection fraction is not a clinical false-positive rate.
+
+Use a fresh output directory when inputs change. `--resume` checks version, settings, input contents and output integrity. Runs with external checks or inventories require fresh evaluation.
+
+- Optional PredicateKit: install separately and request `--crosscheck predicate-kit` instead of `--standalone`. Supports the existing `predict-kit` executable and legacy `admetforge` option. The new name requests offline local inference. Set `FUNNELKIT_PREDICATE_KIT_CATALOG` to a readable model catalogue. Repeat `--predicate-endpoint ID` to explicitly request a smaller panel. Off-domain, shifted or abstained predictions remain advisory and cannot replace baseline PFI or CNS MPO. A missing provider or mismatched prediction IDs gives exit 2, not a successful prediction.
+- For external processing, pass the selected CSV to `funnelkit export` with `--for cofoldkit` or `--for retrokit`. A successful export only prepares inputs. RetroKit requires separately planned routes in `reports/<job>/routes.json`, a precedents database and a reaction-check image. Verify the target of each supplied route before processing it.
+- Import with `funnelkit ingest RUN --retrokit REPORTS` or `--cofoldkit REPORTS`. Require matching structures and IDs; inspect partial status before using scores. For RetroKit a name alone is never sufficient.

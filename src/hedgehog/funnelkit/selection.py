@@ -318,13 +318,20 @@ def compute_pareto_axes(df: pd.DataFrame, *, route: str | None = None) -> pd.Dat
         # Axis 2: ADMET reliability & developability
         cadmet: list[float] = []
         p_win = _norm_clip(row.get("admet_prob_in_window"), 0.0, 1.0)
-        if p_win is not None:
+        eligible = row.get("admet_ranking_eligible", True)
+        advisory = row.get("admet_oral_advisory_only", False)
+        use_predictions = (
+            pd.notna(eligible)
+            and bool(eligible)
+            and not (pd.notna(advisory) and bool(advisory))
+        )
+        if use_predictions and p_win is not None:
             cadmet.append(p_win)
         pfi_s = _norm_clip(row.get("pfi"), 3.0, 8.0, invert=True)
         if pfi_s is not None:
             cadmet.append(pfi_s)
         base_admet = sum(cadmet) / len(cadmet) if cadmet else 0.5
-        if (
+        if use_predictions and (
             bool(row.get("admet_high_conf_in_domain_tox", False))
             if pd.notna(row.get("admet_high_conf_in_domain_tox"))
             else False

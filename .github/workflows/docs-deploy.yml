@@ -62,6 +62,13 @@ jobs:
       - name: Pack static docs artifact
         run: tar -C docs/out -czf docs-out.tgz .
 
+      - name: Preserve verified static docs
+        uses: actions/upload-artifact@v4
+        with:
+          name: hedgehog-docs
+          path: docs-out.tgz
+          if-no-files-found: error
+
       - name: Configure SSH for deploy
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
