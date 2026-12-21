@@ -34,7 +34,7 @@ def test_independent_run_and_content_checked_resume(library, tmp_path, monkeypat
     assert rc == 0 and not report["crosschecks"] and not report["stock_sources"]
     assert engine.run_funnel(library, out, resume=True, **args)[1]["resumed_from_cache"]
     with pytest.raises(ValueError, match="standalone"):
-        engine.run_funnel(library, out, crosschecks=["predicate-kit"], **args)
+        engine.run_funnel(library, out, crosschecks=["predict-kit"], **args)
     with pytest.raises(ValueError, match="resume"):
         engine.run_funnel(library, out, resume=True, standalone=True, preset_name="cns")
     original = library.read_text()
@@ -112,7 +112,7 @@ def test_reference_identity_and_order_invariance():
     assert infer_batch_modality(values) == infer_batch_modality(values[::-1])
 
 
-@pytest.mark.parametrize("name", ["predicate-kit", "predict-kit", "admetforge"])
+@pytest.mark.parametrize("name", ["predict-kit", "admetforge"])
 def test_external_only_when_requested(library, tmp_path, monkeypatch, name):
     from hedgehog.funnelkit.settings import FunnelKitSettings
 

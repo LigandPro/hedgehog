@@ -498,9 +498,7 @@ def run_admetforge_crosscheck(
     timeout_s: int = 300,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Invoke ADMETForge predict-kit v2 on surviving shortlist; soft-degrade cleanly if unavailable."""
-    predict_kit_exe = settings.resolve_executable(
-        "predicate_kit", "predicate-kit"
-    ) or settings.resolve_executable("predict_kit", "predict-kit")
+    predict_kit_exe = settings.resolve_executable("predict_kit", "predict-kit")
     legacy_exe = settings.resolve_executable("admetforge", "admetforge")
     exe = predict_kit_exe or (legacy_exe if source != "local" else None)
     catalog = settings.resolve_admetforge_catalog(catalog_dir)
