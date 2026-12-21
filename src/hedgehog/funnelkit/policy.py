@@ -409,7 +409,7 @@ def _family_modes_for_context(
         else "flag_counterscreen"
     )
     rationales["developability_risk"] = (
-        "Ionization class, CAD/phospholipidosis, hERG proxy, GSK PFI, and phototoxicity guide ranking and optional PredicateKit escalation."
+        "Ionization class, CAD/phospholipidosis, hERG proxy, GSK PFI, and phototoxicity guide ranking and optional PredictKit escalation."
     )
 
     # 6. Synthesis & CRO feasibility (DSC, 1,2,3-oxadiazole, aryl-TMS, atropisomerism, SFC, stock)

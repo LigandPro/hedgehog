@@ -2,13 +2,48 @@
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from rdkit import Chem, DataStructs
 from rdkit.Chem import AllChem, rdMMPA
+
+SELECTION_STRATEGIES: tuple[str, ...] = (
+    "balanced",
+    "lead-like",
+    "complex-oral",
+    "cns",
+    "synthetic-accessibility",
+    "diversity-exploration",
+    "portfolio",
+)
+
+STRATEGY_SCORE_COLUMNS: dict[str, str] = {
+    "balanced": "score_balanced",
+    "lead-like": "score_lead_like",
+    "complex-oral": "score_complex_oral",
+    "cns": "score_cns",
+    "synthetic-accessibility": "score_synthetic",
+    "diversity-exploration": "score_diversity",
+}
+
+DEFAULT_PORTFOLIO_WEIGHTS: dict[str, float] = {
+    "balanced": 0.35,
+    "complex-oral": 0.25,
+    "diversity-exploration": 0.20,
+    "synthetic-accessibility": 0.20,
+}
+
+CNS_PORTFOLIO_WEIGHTS: dict[str, float] = {
+    "cns": 0.40,
+    "balanced": 0.25,
+    "diversity-exploration": 0.20,
+    "synthetic-accessibility": 0.15,
+}
 
 
 def _morgan_fp(mol: Chem.Mol, radius: int = 2, n_bits: int = 2048):
@@ -44,7 +79,16 @@ def assign_clusters_and_novelty(
 
     similarity_cutoff = max(0.0, min(1.0, 1.0 - tanimoto_radius))
     if "composite_score" in out.columns:
-        order = out["composite_score"].fillna(-1e9).argsort()[::-1].tolist()
+        sort_cols = ["composite_score"]
+        ascending = [False]
+        if "mol_idx" in out.columns:
+            sort_cols.append("mol_idx")
+            ascending.append(True)
+        tmp_sort = out[sort_cols].reset_index(drop=True)
+        tmp_sort["composite_score"] = tmp_sort["composite_score"].fillna(-1e9)
+        order = tmp_sort.sort_values(
+            sort_cols, ascending=ascending, kind="mergesort"
+        ).index.tolist()
     else:
         order = list(range(len(out)))
 
@@ -125,8 +169,16 @@ def select_diverse_shortlist(
         pool = assign_clusters_and_novelty(pool, tanimoto_radius=tanimoto_radius)
 
     if score_column in pool.columns:
+        sort_cols = [score_column]
+        ascending = [False]
+        if "composite_score" in pool.columns and score_column != "composite_score":
+            sort_cols.append("composite_score")
+            ascending.append(False)
+        if "mol_idx" in pool.columns:
+            sort_cols.append("mol_idx")
+            ascending.append(True)
         pool = pool.sort_values(
-            score_column, ascending=False, na_position="last"
+            sort_cols, ascending=ascending, na_position="last", kind="mergesort"
         ).reset_index(drop=True)
 
     selected_indices: list[int] = []
@@ -285,6 +337,419 @@ def _norm_clip(
     return (1.0 - x) if invert else x
 
 
+def _trapezoid_desirability(
+    val: Any,
+    low_zero: float,
+    low_opt: float,
+    high_opt: float,
+    high_zero: float,
+) -> float | None:
+    if val is None or pd.isna(val):
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    if f <= low_zero or f >= high_zero:
+        return 0.0
+    if low_opt <= f <= high_opt:
+        return 1.0
+    if f < low_opt:
+        return max(0.0, min(1.0, (f - low_zero) / max(1e-9, low_opt - low_zero)))
+    return max(0.0, min(1.0, (high_zero - f) / max(1e-9, high_zero - high_opt)))
+
+
+def alert_cleanliness_from_row(row: Any, *, include_putative: bool = True) -> float:
+    """Compute [0, 1] cleanliness from calibrated evidence tiers (ignoring Tier 4 informational noise)."""
+    has_tiers = any(
+        col in row and pd.notna(row.get(col))
+        for col in (
+            "alert_tier1_specific_count",
+            "alert_tier2_validated_count",
+            "alert_tier3_putative_count",
+        )
+    )
+    if has_tiers:
+        t1 = int(row.get("alert_tier1_specific_count") or 0)
+        t2 = int(row.get("alert_tier2_validated_count") or 0)
+        t3 = int(row.get("alert_tier3_putative_count") or 0) if include_putative else 0
+        penalty = 0.40 * min(t1, 3) + 0.22 * min(t2, 4) + 0.05 * min(t3, 4)
+        return round(max(0.0, 1.0 - penalty), 4)
+    raw_hits = (
+        int(row.get("eff_common_alert_hits") or 0)
+        if pd.notna(row.get("eff_common_alert_hits"))
+        else 0
+    )
+    return round(max(0.0, 1.0 - 0.14 * min(raw_hits, 6)), 4)
+
+
+def compute_strategy_scores(
+    df: pd.DataFrame, *, route: str | None = None
+) -> pd.DataFrame:
+    """Compute per-strategy [0, 1] scores covering distinct medicinal chemistry spaces."""
+    out = df.copy()
+    if out.empty:
+        for col in STRATEGY_SCORE_COLUMNS.values():
+            out[col] = pd.Series(dtype=float)
+        return out
+
+    scaf_series = (
+        out["scaffold_cluster_id"].fillna("ACYCLIC").astype(str)
+        if "scaffold_cluster_id" in out.columns
+        else pd.Series(["ACYCLIC"] * len(out), index=out.index)
+    )
+    clus_series = (
+        out["tanimoto_cluster_id"].fillna("C_NONE").astype(str)
+        if "tanimoto_cluster_id" in out.columns
+        else pd.Series(["C_NONE"] * len(out), index=out.index)
+    )
+    scaf_freq = scaf_series.value_counts().to_dict()
+    clus_freq = clus_series.value_counts().to_dict()
+
+    s_bal: list[float] = []
+    s_lead: list[float] = []
+    s_comp: list[float] = []
+    s_cns: list[float] = []
+    s_syn: list[float] = []
+    s_div: list[float] = []
+
+    for idx, row in out.iterrows():
+        clean = alert_cleanliness_from_row(row, include_putative=True)
+        clean_strict_only = alert_cleanliness_from_row(row, include_putative=False)
+        qed_v = _norm_clip(row.get("qed"), 0.0, 1.0)
+        qed_f = 0.5 if qed_v is None else qed_v
+        pfi_v = _norm_clip(row.get("pfi"), 3.0, 8.0, invert=True)
+        pfi_f = 0.5 if pfi_v is None else pfi_v
+        sa_v = _norm_clip(row.get("sa_score"), 1.5, 6.5, invert=True)
+        sa_f = 0.5 if sa_v is None else sa_v
+        fsp3_v = _norm_clip(row.get("fsp3"), 0.05, 0.60)
+        fsp3_f = 0.4 if fsp3_v is None else fsp3_v
+        mm_n = (
+            int(row.get("modern_motif_count") or 0)
+            if pd.notna(row.get("modern_motif_count"))
+            else 0
+        )
+        mm_f = min(1.0, mm_n / 2.0)
+
+        in_exact = (
+            bool(row.get("in_stock_exact"))
+            if pd.notna(row.get("in_stock_exact"))
+            else False
+        )
+        in_core = (
+            bool(row.get("in_stock_core"))
+            if pd.notna(row.get("in_stock_core"))
+            else False
+        )
+        stock_b = 1.0 if in_exact else (0.65 if in_core else 0.0)
+
+        comp_raw = row.get("composite_score")
+        if comp_raw is not None and pd.notna(comp_raw):
+            bal_val = float(comp_raw)
+        else:
+            bal_val = (
+                0.25 * qed_f
+                + 0.20 * pfi_f
+                + 0.15 * sa_f
+                + 0.15 * stock_b
+                + 0.15 * clean
+                + 0.10 * mm_f
+            )
+        s_bal.append(round(max(0.0, min(1.0, bal_val)), 4))
+
+        mw_lead = _trapezoid_desirability(row.get("mw"), 120.0, 200.0, 380.0, 500.0)
+        mw_lead_f = 0.5 if mw_lead is None else mw_lead
+        clogp_lead = _trapezoid_desirability(row.get("clogp"), -1.5, 0.5, 3.2, 5.0)
+        clogp_lead_f = 0.5 if clogp_lead is None else clogp_lead
+        lead_val = (
+            0.22 * qed_f
+            + 0.20 * mw_lead_f
+            + 0.16 * clogp_lead_f
+            + 0.14 * pfi_f
+            + 0.14 * sa_f
+            + 0.14 * clean
+        )
+        s_lead.append(round(max(0.0, min(1.0, lead_val)), 4))
+
+        mps_v = _norm_clip(row.get("abbvie_mps"), 6.0, 22.0, invert=True)
+        mps_f = 0.5 if mps_v is None else mps_v
+        logd_val = (
+            row.get("admet_logd74")
+            if (
+                pd.notna(row.get("admet_logd74"))
+                and bool(row.get("admet_ranking_eligible", False))
+            )
+            else row.get("est_logd74")
+        )
+        if logd_val is None or pd.isna(logd_val):
+            logd_val = row.get("clogp")
+        logd_comp = _trapezoid_desirability(logd_val, -3.0, -1.0, 4.2, 6.8)
+        logd_comp_f = 0.5 if logd_comp is None else logd_comp
+        mw_comp = _trapezoid_desirability(row.get("mw"), 260.0, 390.0, 750.0, 1100.0)
+        mw_comp_f = 0.5 if mw_comp is None else mw_comp
+        imhb_n = (
+            int(row.get("imhb_count") or 0) if pd.notna(row.get("imhb_count")) else 0
+        )
+        imhb_f = min(1.0, imhb_n / 3.0)
+        comp_oral_val = (
+            0.16 * mps_f
+            + 0.20 * logd_comp_f
+            + 0.30 * mw_comp_f
+            + 0.14 * clean_strict_only
+            + 0.10 * sa_f
+            + 0.05 * imhb_f
+            + 0.05 * mm_f
+        )
+        s_comp.append(round(max(0.0, min(1.0, comp_oral_val)), 4))
+
+        cns_mpo_v = _norm_clip(row.get("cns_mpo"), 0.0, 6.0)
+        cns_mpo_f = 0.4 if cns_mpo_v is None else cns_mpo_v
+        ion_cls = str(row.get("ionization_class") or "").lower()
+        bbb_ion_ok = (
+            0.25 if ion_cls in {"acid", "polyacid", "quaternary_cation"} else 1.0
+        )
+        herg_ok = (
+            0.5 if str(row.get("herg_risk_proxy") or "").lower() == "high" else 1.0
+        )
+        cns_val = (
+            0.45 * cns_mpo_f
+            + 0.20 * clean
+            + 0.15 * pfi_f
+            + 0.10 * sa_f
+            + 0.10 * (0.6 * bbb_ion_ok + 0.4 * herg_ok)
+        )
+        s_cns.append(round(max(0.0, min(1.0, cns_val)), 4))
+
+        proc = str(row.get("procurement_status") or "")
+        if proc == "In-Stock" or in_exact:
+            syn_base = 1.0
+        elif proc == "Core-in-Stock" or in_core:
+            syn_base = 0.85
+        elif str(row.get("retro_status") or "").lower() == "solved":
+            lls_v = _norm_clip(row.get("retro_best_lls"), 1.0, 8.0, invert=True)
+            rt_v = _norm_clip(row.get("retro_round_trip_pass_rate"), 0.0, 1.0)
+            syn_base = 0.45 + 0.35 * (
+                0.6 * (0.5 if lls_v is None else lls_v)
+                + 0.4 * (0.5 if rt_v is None else rt_v)
+            )
+        else:
+            syn_base = 0.15 + 0.65 * sa_f
+        cro_n = (
+            int(row.get("cro_red_flag_count") or 0)
+            if pd.notna(row.get("cro_red_flag_count"))
+            else 0
+        )
+        stock_mit = (
+            bool(row.get("stock_mitigates_complexity", False))
+            if pd.notna(row.get("stock_mitigates_complexity"))
+            else False
+        )
+        if cro_n > 0 and not stock_mit:
+            syn_base = max(0.05, syn_base - 0.12 * min(cro_n, 4))
+        stereo_n = (
+            int(row.get("stereoisomer_count") or 1)
+            if pd.notna(row.get("stereoisomer_count"))
+            else 1
+        )
+        stereo_s = 1.0 / (1.0 + 0.25 * math.log2(max(1, stereo_n)))
+        syn_val = 0.65 * syn_base + 0.20 * stereo_s + 0.15 * clean
+        s_syn.append(round(max(0.0, min(1.0, syn_val)), 4))
+
+        scaf_k = scaf_series.loc[idx]
+        clus_k = clus_series.loc[idx]
+        scaf_rarity = 1.0 / (1.0 + math.log1p(max(0, scaf_freq.get(scaf_k, 1) - 1)))
+        clus_rarity = 1.0 / (1.0 + math.log1p(max(0, clus_freq.get(clus_k, 1) - 1)))
+        ref_sim = row.get("nearest_ref_tanimoto")
+        novelty = (
+            max(0.0, min(1.0, 1.0 - float(ref_sim)))
+            if ref_sim is not None and pd.notna(ref_sim)
+            else clus_rarity
+        )
+        div_val = (
+            0.30 * scaf_rarity
+            + 0.20 * novelty
+            + 0.20 * clean_strict_only
+            + 0.15 * fsp3_f
+            + 0.10 * sa_f
+            + 0.05 * mm_f
+        )
+        s_div.append(round(max(0.0, min(1.0, div_val)), 4))
+
+    out["score_balanced"] = s_bal
+    out["score_lead_like"] = s_lead
+    out["score_complex_oral"] = s_comp
+    out["score_cns"] = s_cns
+    out["score_synthetic"] = s_syn
+    out["score_diversity"] = s_div
+    return out
+
+
+def _allocate_portfolio_slots(
+    n_select: int, weights: dict[str, float]
+) -> dict[str, int]:
+    valid = {
+        k: float(v)
+        for k, v in weights.items()
+        if k in STRATEGY_SCORE_COLUMNS and float(v) > 0
+    }
+    if not valid:
+        valid = dict(DEFAULT_PORTFOLIO_WEIGHTS)
+    total_w = sum(valid.values())
+    raw = {k: n_select * (v / total_w) for k, v in valid.items()}
+    alloc = {k: int(math.floor(val)) for k, val in raw.items()}
+    remainder = n_select - sum(alloc.values())
+    for k in sorted(
+        raw.keys(), key=lambda key: (raw[key] - alloc[key], valid[key]), reverse=True
+    ):
+        if remainder <= 0:
+            break
+        alloc[k] += 1
+        remainder -= 1
+    return alloc
+
+
+def select_strategy_shortlist(
+    df: pd.DataFrame,
+    *,
+    strategy: str = "balanced",
+    n_select: int = 24,
+    max_per_scaffold: int = 2,
+    max_per_cluster: int = 2,
+    tanimoto_radius: float = 0.35,
+    portfolio_weights: dict[str, float] | None = None,
+    only_survived: bool = True,
+    route: str | None = None,
+) -> pd.DataFrame:
+    """Select a diverse top-N shortlist using a named chemical-space strategy or multi-strategy portfolio."""
+    strat_key = (strategy or "balanced").strip().lower().replace("_", "-")
+    if strat_key not in SELECTION_STRATEGIES:
+        raise ValueError(
+            f"Unknown selection strategy {strategy!r}. Valid: {SELECTION_STRATEGIES}"
+        )
+    pool = df.copy()
+    if only_survived and "survived" in pool.columns:
+        pool = pool[pool["survived"].astype(bool)].copy()
+    if pool.empty:
+        return pool
+
+    if (
+        "scaffold_cluster_id" not in pool.columns
+        or "tanimoto_cluster_id" not in pool.columns
+    ):
+        pool = assign_clusters_and_novelty(pool, tanimoto_radius=tanimoto_radius)
+    pool = compute_strategy_scores(pool, route=route).reset_index(drop=True)
+
+    if strat_key != "portfolio":
+        score_col = STRATEGY_SCORE_COLUMNS[strat_key]
+        selected = select_diverse_shortlist(
+            pool,
+            n_select=n_select,
+            max_per_scaffold=max_per_scaffold,
+            max_per_cluster=max_per_cluster,
+            tanimoto_radius=tanimoto_radius,
+            score_column=score_col,
+            only_survived=False,
+        )
+        selected["selection_strategy"] = strat_key
+        selected["selection_slot"] = strat_key
+        return selected
+
+    eff_weights = (
+        dict(portfolio_weights)
+        if portfolio_weights
+        else (
+            dict(CNS_PORTFOLIO_WEIGHTS)
+            if str(route or "").strip().lower() == "cns"
+            else dict(DEFAULT_PORTFOLIO_WEIGHTS)
+        )
+    )
+    quotas = _allocate_portfolio_slots(n_select, eff_weights)
+    strat_order = list(quotas.keys())
+
+    ranked_by_strat: dict[str, list[int]] = {}
+    for s_name in strat_order:
+        scol = STRATEGY_SCORE_COLUMNS[s_name]
+        sort_cols = [scol]
+        asc = [False]
+        if "composite_score" in pool.columns:
+            sort_cols.append("composite_score")
+            asc.append(False)
+        if "mol_idx" in pool.columns:
+            sort_cols.append("mol_idx")
+            asc.append(True)
+        ranked_by_strat[s_name] = pool.sort_values(
+            sort_cols, ascending=asc, na_position="last", kind="mergesort"
+        ).index.tolist()
+
+    selected_indices: list[int] = []
+    selected_strat_map: dict[int, str] = {}
+    selected_set: set[int] = set()
+    scaf_counts: dict[str, int] = defaultdict(int)
+    clus_counts: dict[str, int] = defaultdict(int)
+    filled_by_strat: dict[str, int] = defaultdict(int)
+    cursors: dict[str, int] = {s_name: 0 for s_name in strat_order}
+
+    def _try_pick_for(s_name: str) -> bool:
+        ranked = ranked_by_strat[s_name]
+        while cursors[s_name] < len(ranked):
+            idx = ranked[cursors[s_name]]
+            cursors[s_name] += 1
+            if idx in selected_set:
+                continue
+            row = pool.loc[idx]
+            raw_murcko = row.get("murcko_smiles")
+            is_acyclic = (
+                raw_murcko is None or pd.isna(raw_murcko) or not str(raw_murcko).strip()
+            )
+            scaf = str(row.get("scaffold_cluster_id") or "ACYCLIC")
+            clus = str(row.get("tanimoto_cluster_id") or f"ROW_{idx}")
+            if (
+                not is_acyclic
+                and max_per_scaffold > 0
+                and scaf_counts[scaf] >= max_per_scaffold
+            ):
+                continue
+            if max_per_cluster > 0 and clus_counts[clus] >= max_per_cluster:
+                continue
+            selected_indices.append(idx)
+            selected_set.add(idx)
+            selected_strat_map[idx] = s_name
+            filled_by_strat[s_name] += 1
+            if not is_acyclic:
+                scaf_counts[scaf] += 1
+            clus_counts[clus] += 1
+            return True
+        return False
+
+    progressed = True
+    while len(selected_indices) < n_select and progressed:
+        progressed = False
+        for s_name in strat_order:
+            if len(selected_indices) >= n_select:
+                break
+            if filled_by_strat[s_name] >= quotas[s_name]:
+                continue
+            if _try_pick_for(s_name):
+                progressed = True
+
+    progressed = True
+    while len(selected_indices) < n_select and progressed:
+        progressed = False
+        for s_name in strat_order:
+            if len(selected_indices) >= n_select:
+                break
+            if _try_pick_for(s_name):
+                progressed = True
+
+    selected = pool.loc[selected_indices].copy().reset_index(drop=True)
+    selected.insert(0, "selection_rank", range(1, len(selected) + 1))
+    selected["selection_strategy"] = [selected_strat_map[i] for i in selected_indices]
+    selected["selection_slot"] = [
+        f"portfolio:{selected_strat_map[i]}" for i in selected_indices
+    ]
+    return selected
+
+
 def compute_pareto_axes(df: pd.DataFrame, *, route: str | None = None) -> pd.DataFrame:
     """Compute four orthogonal [0, 1] objectives: 3D binding, ADMET reliability, synthesis feasibility, and medchem quality."""
     out = df.copy()
@@ -392,12 +857,7 @@ def compute_pareto_axes(df: pd.DataFrame, *, route: str | None = None) -> pd.Dat
         for v in med_inputs:
             if v is not None:
                 cmed.append(v)
-        alert_hits = (
-            int(row.get("eff_common_alert_hits") or 0)
-            if pd.notna(row.get("eff_common_alert_hits"))
-            else 0
-        )
-        clean = max(0.0, 1.0 - 0.15 * min(alert_hits, 6))
+        clean = alert_cleanliness_from_row(row, include_putative=True)
         cmed.append(clean)
         mm_n = (
             int(row.get("modern_motif_count") or 0)
@@ -415,38 +875,57 @@ def compute_pareto_axes(df: pd.DataFrame, *, route: str | None = None) -> pd.Dat
     return out
 
 
-def _fast_nondominated_sort(points: list[tuple[float, ...]]) -> list[list[int]]:
+def _fast_nondominated_sort(
+    points: list[tuple[float, ...]], *, max_points: int | None = None
+) -> list[list[int]]:
     """Partition indices into Pareto fronts (front 0 = non-dominated)."""
     n = len(points)
-    dominates: list[list[int]] = [[] for _ in range(n)]
-    dom_count = [0] * n
-    fronts: list[list[int]] = [[]]
-    for p in range(n):
-        for q in range(n):
-            if p == q:
-                continue
-            ge_all = all(points[p][k] >= points[q][k] for k in range(len(points[p])))
-            gt_any = any(points[p][k] > points[q][k] for k in range(len(points[p])))
-            if ge_all and gt_any:
-                dominates[p].append(q)
-            elif all(
-                points[q][k] >= points[p][k] for k in range(len(points[p]))
-            ) and any(points[q][k] > points[p][k] for k in range(len(points[p]))):
-                dom_count[p] += 1
-        if dom_count[p] == 0:
-            fronts[0].append(p)
-    i = 0
-    while i < len(fronts) and fronts[i]:
-        next_front: list[int] = []
-        for p in fronts[i]:
-            for q in dominates[p]:
-                dom_count[q] -= 1
-                if dom_count[q] == 0:
-                    next_front.append(q)
-        i += 1
-        if next_front:
-            fronts.append(next_front)
-    return [f for f in fronts if f]
+    if n == 0:
+        return []
+    arr = np.asarray(points, dtype=np.float64)
+    uniq_arr, inv = np.unique(arr, axis=0, return_inverse=True)
+    m = len(uniq_arr)
+    groups: list[list[int]] = [[] for _ in range(m)]
+    for orig_idx, u_idx in enumerate(inv.tolist()):
+        groups[u_idx].append(orig_idx)
+    group_sizes = np.array([len(g) for g in groups], dtype=np.int32)
+
+    fronts: list[list[int]] = []
+    order = np.argsort(-uniq_arr.sum(axis=1), kind="mergesort").astype(np.int32)
+    remaining = order
+    peeled_total = 0
+    while len(remaining) > 0:
+        sub = uniq_arr[remaining]
+        front_local: list[int] = []
+        front_pts: list[np.ndarray] = []
+        dominated = np.zeros(len(sub), dtype=bool)
+        for i in range(len(sub)):
+            pt = sub[i]
+            is_dom = False
+            for fp in front_pts:
+                if np.all(fp >= pt) and np.any(fp > pt):
+                    is_dom = True
+                    break
+            if is_dom:
+                dominated[i] = True
+            else:
+                front_local.append(i)
+                front_pts.append(pt)
+        front_u = remaining[np.asarray(front_local, dtype=np.int32)]
+        expanded: list[int] = []
+        for u_idx in front_u.tolist():
+            expanded.extend(groups[u_idx])
+        fronts.append(expanded)
+        peeled_total += int(group_sizes[front_u].sum())
+        remaining = remaining[dominated]
+        if max_points is not None and peeled_total >= max_points:
+            if len(remaining) > 0:
+                rest: list[int] = []
+                for u_idx in remaining.tolist():
+                    rest.extend(groups[u_idx])
+                fronts.append(rest)
+            break
+    return fronts
 
 
 def _crowding_distances(
@@ -519,7 +998,8 @@ def select_pareto_shortlist(
     points = [
         tuple(float(row[col]) for col in active_axis_cols) for _, row in pool.iterrows()
     ]
-    fronts = _fast_nondominated_sort(points)
+    peel_cap = None if n_select >= len(points) else max(n_select * 8, 500)
+    fronts = _fast_nondominated_sort(points, max_points=peel_cap)
     front_rank: dict[int, int] = {}
     crowd_map: dict[int, float] = {}
     ordered_indices: list[int] = []
@@ -638,7 +1118,13 @@ def select_pareto_shortlist(
         _try_add(idx, "pareto_front")
 
     # Reorder so Pareto front 1 leads cleanly while keeping slot provenance
-    selected_indices.sort(key=lambda i: (pool.loc[i, "pareto_front"], -sum(points[i])))
+    selected_indices.sort(
+        key=lambda i: (
+            pool.loc[i, "pareto_front"],
+            -sum(points[i]),
+            str(pool.loc[i].get("mol_idx", i)),
+        )
+    )
     selected = pool.loc[selected_indices].copy().reset_index(drop=True)
     selected.insert(0, "selection_rank", range(1, len(selected) + 1))
     selected["selection_slot"] = [selected_slots_type[i] for i in selected_indices]

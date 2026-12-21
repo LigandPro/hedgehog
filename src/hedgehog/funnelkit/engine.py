@@ -19,9 +19,12 @@ from rdkit.Chem.MolStandardize import rdMolStandardize
 
 from hedgehog.funnelkit import __version__
 from hedgehog.funnelkit.alerts import (
+    ALERT_EVIDENCE_TIERS,
     ASSAY_RELEVANT_RULESETS,
     ASSAY_RISK_GUIDANCE,
+    RISK_FLAG_TIER,
     evaluate_dual_track_alerts,
+    highest_evidence_tier,
 )
 from hedgehog.funnelkit.cro import evaluate_cro_red_flags
 from hedgehog.funnelkit.crosscheck import (
@@ -40,10 +43,13 @@ from hedgehog.funnelkit.modern_medchem import (
 from hedgehog.funnelkit.policy import FilterPolicy
 from hedgehog.funnelkit.presets import resolve_policy
 from hedgehog.funnelkit.selection import (
+    alert_cleanliness_from_row,
     assign_clusters_and_novelty,
+    compute_strategy_scores,
     find_single_cut_mmp_pairs,
     select_diverse_shortlist,
     select_pareto_shortlist,
+    select_strategy_shortlist,
     write_shortlist_sdf,
 )
 from hedgehog.funnelkit.settings import FunnelKitSettings, load_settings
@@ -284,6 +290,49 @@ def _disallowed_elements(mol: Chem.Mol, allowed: tuple[str, ...]) -> list[str]:
     )
 
 
+def _collect_tiered_risk_flags(
+    *,
+    policy: FilterPolicy,
+    scores: dict[str, Any],
+    alerts: dict[str, Any],
+    cro: dict[str, Any],
+) -> tuple[list[str], list[str], list[str]]:
+    """Split counterscreen flags into (all_flags, actionable_tier12_flags, putative_tier3_flags)."""
+    actionable: set[str] = set()
+    putative: set[str] = set()
+    for flag in alerts.get("assay_risk_flags") or []:
+        tier = RISK_FLAG_TIER.get(flag, "putative_risk")
+        if tier in {"specific_violation", "validated_risk"}:
+            actionable.add(flag)
+        else:
+            putative.add(flag)
+
+    if scores.get("aggregation_risk"):
+        putative.add("aggregation_risk")
+    if scores.get("cad_phospholipidosis_risk"):
+        if str(scores.get("cad_risk_tier") or "") == "high":
+            actionable.add("cad_phospholipidosis_risk")
+        else:
+            putative.add("cad_phospholipidosis_risk")
+    herg_tier = str(scores.get("herg_risk_proxy") or "")
+    if herg_tier == "high":
+        actionable.add("herg_risk_proxy")
+    elif herg_tier == "moderate":
+        putative.add("herg_risk_proxy")
+    if scores.get("phototoxicity_risk"):
+        actionable.add("phototoxicity_risk")
+    if str(scores.get("pfi_risk_tier") or "") == "high":
+        actionable.add("pfi_high_risk")
+    if policy.route == "cns" and scores.get("has_carboxylic_acid"):
+        putative.add("cns_carboxylic_acid_bbb_risk")
+    if any("dsc_" in f or "energetic_" in f for f in (cro.get("cro_red_flags") or [])):
+        actionable.add("dsc_energetic_risk")
+
+    putative -= actionable
+    all_flags = sorted(actionable | putative)
+    return all_flags, sorted(actionable), sorted(putative)
+
+
 def _collect_counterscreen_flags(
     *,
     policy: FilterPolicy,
@@ -291,23 +340,10 @@ def _collect_counterscreen_flags(
     alerts: dict[str, Any],
     cro: dict[str, Any],
 ) -> list[str]:
-    """Collect actionable experimental counterscreen flags from soft/advisory risk families."""
-    flags: set[str] = set(alerts.get("assay_risk_flags") or [])
-    if scores.get("aggregation_risk"):
-        flags.add("aggregation_risk")
-    if scores.get("cad_phospholipidosis_risk"):
-        flags.add("cad_phospholipidosis_risk")
-    if str(scores.get("herg_risk_proxy") or "") in {"moderate", "high"}:
-        flags.add("herg_risk_proxy")
-    if scores.get("phototoxicity_risk"):
-        flags.add("phototoxicity_risk")
-    if str(scores.get("pfi_risk_tier") or "") == "high":
-        flags.add("pfi_high_risk")
-    if policy.route == "cns" and scores.get("has_carboxylic_acid"):
-        flags.add("cns_carboxylic_acid_bbb_risk")
-    if any("dsc_" in f or "energetic_" in f for f in (cro.get("cro_red_flags") or [])):
-        flags.add("dsc_energetic_risk")
-    return sorted(flags)
+    all_flags, _act, _put = _collect_tiered_risk_flags(
+        policy=policy, scores=scores, alerts=alerts, cro=cro
+    )
+    return all_flags
 
 
 def _compute_composite_score(row: dict[str, Any], policy: FilterPolicy) -> float:
@@ -339,16 +375,14 @@ def _compute_composite_score(row: dict[str, Any], policy: FilterPolicy) -> float
     else:
         stock_bonus = 0.0
 
-    eff_hits = int(row.get("eff_common_alert_hits") or 0)
-    alert_clean = max(0.0, 1.0 - 0.14 * min(eff_hits, 6))
-    # Apply soft penalties when families are configured in soft_penalize mode
+    alert_clean = alert_cleanliness_from_row(row, include_putative=True)
     if policy.family_modes.get("bioactivation_genotox") == "soft_penalize":
-        if row.get("genotox_hit"):
-            alert_clean *= 0.55
+        if row.get("strict_genotox_hit"):
+            alert_clean *= 0.45
         elif row.get("reactive_metabolite_hit"):
-            alert_clean *= 0.85
+            alert_clean *= 0.94
     if policy.family_modes.get("developability_risk") == "soft_penalize":
-        if row.get("cad_phospholipidosis_risk"):
+        if str(row.get("cad_risk_tier") or "") == "high":
             alert_clean *= 0.85
         if str(row.get("herg_risk_proxy") or "") == "high":
             alert_clean *= 0.80
@@ -694,9 +728,27 @@ def inspect_molecules(
                 effective_bounds=policy.descriptor_bounds,
             )
         )
-        cs_flags = _collect_counterscreen_flags(
+        cs_flags, act_flags, put_flags = _collect_tiered_risk_flags(
             policy=policy, scores=scores, alerts=alerts, cro=cro
         )
+        tier_counts = dict(alerts.get("tier_counts") or {})
+        for f in act_flags:
+            if f in {
+                "pfi_high_risk",
+                "phototoxicity_risk",
+                "dsc_energetic_risk",
+                "herg_risk_proxy",
+                "cad_phospholipidosis_risk",
+            }:
+                tier_counts["validated_risk"] = tier_counts.get("validated_risk", 0) + 1
+        for f in put_flags:
+            if f in {
+                "aggregation_risk",
+                "herg_risk_proxy",
+                "cad_phospholipidosis_risk",
+                "cns_carboxylic_acid_bbb_risk",
+            }:
+                tier_counts["putative_risk"] = tier_counts.get("putative_risk", 0) + 1
         results.append(
             {
                 "mol_idx": item["mol_idx"],
@@ -719,6 +771,10 @@ def inspect_molecules(
                 "modern_medchem": modern,
                 "stock": st_full,
                 "cro": cro,
+                "alert_tier_counts": tier_counts,
+                "highest_alert_tier": highest_evidence_tier(tier_counts),
+                "actionable_risk_flags": act_flags,
+                "putative_risk_flags": put_flags,
                 "counterscreen_flags": cs_flags,
                 "counterscreen_guidance": [
                     ASSAY_RISK_GUIDANCE[f] for f in cs_flags if f in ASSAY_RISK_GUIDANCE
@@ -768,7 +824,7 @@ def run_funnel(
     reference_actives_path: str | Path | None = None,
     patent_table_path: str | Path | None = None,
     crosschecks: list[str] | None = None,
-    predicate_endpoints: list[str] | None = None,
+    predict_endpoints: list[str] | None = None,
     pose_sdf_path: str | Path | None = None,
     sample_size: int | None = None,
     lilly_backend: str = "auto",
@@ -782,9 +838,7 @@ def run_funnel(
     """Execute the deterministic 5-axis FunnelKit pipeline and return (exit_code, manifest)."""
     started_at = datetime.now(timezone.utc)
     predictor_names = {
-        "predicate-kit",
         "predict-kit",
-        "predicatekit",
         "predictkit",
         "admetforge",
     }
@@ -793,10 +847,8 @@ def run_funnel(
         for name in crosschecks or []
         if name.strip().lower() in predictor_names
     ]
-    if len(requested) > 1 or (predicate_endpoints and not requested):
-        raise ValueError(
-            "Select exactly one predictor with --crosscheck predicate-kit."
-        )
+    if len(requested) > 1 or (predict_endpoints and not requested):
+        raise ValueError("Select exactly one predictor with --crosscheck predict-kit.")
     if standalone and (crosschecks or stock_dir or site_config):
         raise ValueError(
             "--standalone cannot be combined with external checks, stocks or site config."
@@ -836,7 +888,7 @@ def run_funnel(
         sample_size,
         tanimoto_radius,
         crosschecks or [],
-        predicate_endpoints,
+        predict_endpoints,
         str(inventory),
         str(prices),
         str(stock_dir),
@@ -971,6 +1023,9 @@ def run_funnel(
     code_drop_counts: Counter[str] = Counter()
     unique_kills_by_rule: Counter[str] = Counter()
     counterscreen_counter: Counter[str] = Counter()
+    actionable_flag_counter: Counter[str] = Counter()
+    putative_flag_counter: Counter[str] = Counter()
+    survivor_tier_counter: Counter[str] = Counter()
     duplicate_count = 0
     modern_records_for_summary: list[dict[str, Any]] = []
 
@@ -1057,19 +1112,57 @@ def run_funnel(
             if len(failed_rules) == 1:
                 unique_kills_by_rule[failed_rules[0]] += 1
 
-        cs_flags = _collect_counterscreen_flags(
+        cs_flags, act_flags, put_flags = _collect_tiered_risk_flags(
             policy=policy, scores=scores, alerts=alerts, cro=cro
         )
-        if survived:
-            for f in cs_flags:
-                counterscreen_counter[f] += 1
-            if policy.compute_modern_medchem:
-                modern_records_for_summary.append(modern)
 
         raw_al = alerts.get("raw") or {}
         eff_al = alerts.get("effective") or {}
         fam_counts = eff_al.get("family_counts") or {}
         ring_info = eff_al.get("ring_systems") or {}
+        base_tier_counts = dict(eff_al.get("tier_counts") or {})
+        t1_cnt = int(base_tier_counts.get("specific_violation", 0))
+        t2_cnt = int(base_tier_counts.get("validated_risk", 0)) + sum(
+            1
+            for f in act_flags
+            if f
+            in {
+                "pfi_high_risk",
+                "phototoxicity_risk",
+                "dsc_energetic_risk",
+                "herg_risk_proxy",
+                "cad_phospholipidosis_risk",
+            }
+        )
+        t3_cnt = int(base_tier_counts.get("putative_risk", 0)) + sum(
+            1
+            for f in put_flags
+            if f
+            in {
+                "aggregation_risk",
+                "herg_risk_proxy",
+                "cad_phospholipidosis_risk",
+                "cns_carboxylic_acid_bbb_risk",
+            }
+        )
+        t4_cnt = int(base_tier_counts.get("informational_match", 0))
+        row_tier_counts = {
+            "specific_violation": t1_cnt,
+            "validated_risk": t2_cnt,
+            "putative_risk": t3_cnt,
+            "informational_match": t4_cnt,
+        }
+        row_highest_tier = highest_evidence_tier(row_tier_counts)
+        if survived:
+            survivor_tier_counter[row_highest_tier] += 1
+            for f in cs_flags:
+                counterscreen_counter[f] += 1
+            for f in act_flags:
+                actionable_flag_counter[f] += 1
+            for f in put_flags:
+                putative_flag_counter[f] += 1
+            if policy.compute_modern_medchem:
+                modern_records_for_summary.append(modern)
         eff_modality = modality_override or mod.primary_modality
         proc_status = classify_procurement_status(
             modality=eff_modality,
@@ -1155,6 +1248,12 @@ def run_funnel(
             "protecting_group_hit": eff_al.get("protecting_group_hit", False),
             "reactive_metabolite_hit": eff_al.get("reactive_metabolite_hit", False),
             "genotox_hit": eff_al.get("genotox_hit", False),
+            "strict_genotox_hit": eff_al.get("strict_genotox_hit", False),
+            "alert_tier1_specific_count": t1_cnt,
+            "alert_tier2_validated_count": t2_cnt,
+            "alert_tier3_putative_count": t3_cnt,
+            "alert_tier4_informational_count": t4_cnt,
+            "highest_alert_tier": row_highest_tier,
             "ring_system_min_freq": ring_info.get("ring_system_min_freq"),
             "ring_system_unseen_non_macrocycle_count": ring_info.get(
                 "ring_system_unseen_non_macrocycle_count", 0
@@ -1166,6 +1265,8 @@ def run_funnel(
             "molgraph_severity": eff_al.get("molgraph_severity", 0),
             "undefined_stereocenters": eff_al.get("undefined_stereocenters", 0),
             "assay_risk_flags": ";".join(alerts["assay_risk_flags"]),
+            "actionable_risk_flags": ";".join(act_flags),
+            "putative_risk_flags": ";".join(put_flags),
             "counterscreen_flags": ";".join(cs_flags),
             "modern_motifs": ";".join(modern["design_motifs"]),
             "modern_families": ";".join(modern["design_families"]),
@@ -1201,6 +1302,7 @@ def run_funnel(
         tanimoto_radius=tanimoto_radius,
         reference_smiles=ref_smiles_pairs or None,
     )
+    df = compute_strategy_scores(df, route=policy.route)
 
     crosscheck_reports: list[dict[str, Any]] = []
     degraded_oracles: list[str] = []
@@ -1216,7 +1318,7 @@ def run_funnel(
                 modality=policy.modality,
                 commercial_only=policy.commercial_only,
                 source="auto" if key == "admetforge" else "local",
-                endpoints=predicate_endpoints,
+                endpoints=predict_endpoints,
             )
             if rep.get("status") == "ok" and "admet_logd74" in df.columns:
                 new_scores: list[float] = []
@@ -1228,7 +1330,8 @@ def run_funnel(
                     else:
                         new_scores.append(0.0)
                 df["composite_score"] = new_scores
-            rep["oracle"] = "admetforge" if key == "admetforge" else "predicate-kit"
+                df = compute_strategy_scores(df, route=policy.route)
+            rep["oracle"] = "admetforge" if key == "admetforge" else "predict-kit"
             crosscheck_reports.append(rep)
             if rep.get("status") == "degraded":
                 degraded_oracles.append(rep["oracle"])
@@ -1310,10 +1413,54 @@ def run_funnel(
         {
             "flag": k,
             "surviving_count": v,
+            "evidence_tier": RISK_FLAG_TIER.get(k, "putative_risk"),
             "recommended_assay": ASSAY_RISK_GUIDANCE.get(k, "Review manually."),
         }
         for k, v in counterscreen_counter.most_common()
     ]
+    alert_tier_summary = {
+        "by_highest_tier_among_survivors": {
+            tier: int(survivor_tier_counter.get(tier, 0))
+            for tier in ("none", *reversed(ALERT_EVIDENCE_TIERS))
+        },
+        "survivors_with_actionable_risk": int(
+            sum(
+                1
+                for _, r in survived_df.iterrows()
+                if str(r.get("actionable_risk_flags") or "").strip()
+            )
+        )
+        if n_survived
+        else 0,
+        "survivors_with_putative_risk_only": int(
+            sum(
+                1
+                for _, r in survived_df.iterrows()
+                if (not str(r.get("actionable_risk_flags") or "").strip())
+                and str(r.get("putative_risk_flags") or "").strip()
+            )
+        )
+        if n_survived
+        else 0,
+        "survivors_clean_of_actionable_and_putative": int(
+            sum(
+                1
+                for _, r in survived_df.iterrows()
+                if (not str(r.get("actionable_risk_flags") or "").strip())
+                and (not str(r.get("putative_risk_flags") or "").strip())
+            )
+        )
+        if n_survived
+        else 0,
+        "actionable_flags": [
+            {"flag": k, "surviving_count": v}
+            for k, v in actionable_flag_counter.most_common()
+        ],
+        "putative_flags": [
+            {"flag": k, "surviving_count": v}
+            for k, v in putative_flag_counter.most_common()
+        ],
+    }
 
     exit_code = EXIT_PARTIAL if degraded_oracles else EXIT_OK
     finished_at = datetime.now(timezone.utc)
@@ -1361,6 +1508,7 @@ def run_funnel(
         "unique_kills_by_rule": [
             {"rule": k, "count": v} for k, v in unique_kills_by_rule.most_common(15)
         ],
+        "alert_tier_summary": alert_tier_summary,
         "counterscreen_checklist": counterscreen_checklist,
         "per_model": per_model,
         "modern_medchem_summary": modern_summary,
@@ -1616,6 +1764,8 @@ def select_candidates(
     max_per_cluster: int = 2,
     tanimoto_radius: float = 0.35,
     score_column: str = "composite_score",
+    strategy: str | None = None,
+    portfolio_weights: dict[str, float] | None = None,
     pareto: bool = False,
     ood_quota: float = 0.15,
     compute_mmp: bool = True,
@@ -1624,7 +1774,18 @@ def select_candidates(
 ) -> dict[str, Any]:
     """Select diverse top-N candidates (scalar or 4-axis Pareto front with OOD novelty quota)."""
     src = Path(source_path).expanduser().resolve()
+    route_hint: str | None = None
     if src.is_dir():
+        man_p = src / "manifest.json"
+        if man_p.is_file():
+            try:
+                route_hint = (
+                    json.loads(man_p.read_text(encoding="utf-8"))
+                    .get("policy", {})
+                    .get("route")
+                )
+            except Exception:
+                route_hint = None
         candidate_csv = src / "molecules.csv"
         if not candidate_csv.is_file():
             candidate_csv = src / "survived.csv"
@@ -1642,7 +1803,22 @@ def select_candidates(
             tanimoto_radius=tanimoto_radius,
             ood_quota=ood_quota,
             only_survived=True,
+            route=route_hint,
         )
+        mode_label = "pareto"
+    elif strategy:
+        selected = select_strategy_shortlist(
+            df,
+            strategy=strategy,
+            n_select=n_select,
+            max_per_scaffold=max_per_scaffold,
+            max_per_cluster=max_per_cluster,
+            tanimoto_radius=tanimoto_radius,
+            portfolio_weights=portfolio_weights,
+            only_survived=True,
+            route=route_hint,
+        )
+        mode_label = f"strategy:{strategy}"
     else:
         selected = select_diverse_shortlist(
             df,
@@ -1653,6 +1829,7 @@ def select_candidates(
             score_column=score_column,
             only_survived=True,
         )
+        mode_label = "scalar"
     mmp_pairs = (
         find_single_cut_mmp_pairs(selected)
         if (compute_mmp and not selected.empty)
@@ -1703,10 +1880,17 @@ def select_candidates(
         if "selection_slot" in selected.columns and not selected.empty
         else 0
     )
+    strategy_breakdown = (
+        selected["selection_strategy"].value_counts().to_dict()
+        if "selection_strategy" in selected.columns and not selected.empty
+        else {}
+    )
     return {
         "funnelkit_version": __version__,
         "source": str(src),
-        "mode": "pareto" if pareto else "scalar",
+        "mode": mode_label,
+        "strategy": strategy,
+        "strategy_breakdown": strategy_breakdown,
         "requested": n_select,
         "selected_count": len(selected),
         "ood_novelty_quota_filled": n_ood_slots,

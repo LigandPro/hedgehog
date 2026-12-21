@@ -90,7 +90,6 @@ class FunnelKitSettings:
         """Resolve ADMETForge catalog directory if present."""
         candidates: list[str | Path | None] = [
             explicit,
-            os.environ.get(f"{ENV_PREFIX}PREDICATE_KIT_CATALOG"),
             os.environ.get(f"{ENV_PREFIX}PREDICT_KIT_CATALOG"),
             self.paths.get("predict_kit_catalog"),
             os.environ.get(f"{ENV_PREFIX}ADMETFORGE_CATALOG"),

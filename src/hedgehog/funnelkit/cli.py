@@ -14,11 +14,14 @@ from rich.table import Table
 
 from hedgehog.funnelkit import __version__
 from hedgehog.funnelkit.alerts import (
+    ALERT_EVIDENCE_TIERS,
     ALERT_FAMILIES,
     load_common_alerts,
     load_protecting_groups,
     load_reactive_metabolite_rules,
 )
+from hedgehog.funnelkit.benchmark import run_validation_benchmark
+from hedgehog.funnelkit.compare import compare_policies
 from hedgehog.funnelkit.ecosystem import (
     export_for_cofoldkit,
     export_for_retrokit,
@@ -40,6 +43,7 @@ from hedgehog.funnelkit.modern_medchem import load_modern_medchem_panel
 from hedgehog.funnelkit.policy import build_policy, load_policy_toml
 from hedgehog.funnelkit.presets import get_preset, list_presets
 from hedgehog.funnelkit.ring_systems import load_ring_system_frequencies
+from hedgehog.funnelkit.selection import SELECTION_STRATEGIES
 from hedgehog.funnelkit.settings import load_settings
 from hedgehog.funnelkit.stock import StockCatalogIndex
 
@@ -221,8 +225,6 @@ def doctor(
             return None
 
     tools_status = {
-        "predicate-kit": settings.resolve_executable("predicate_kit", "predicate-kit")
-        or settings.resolve_executable("predict_kit", "predict-kit"),
         "predict-kit": settings.resolve_executable("predict_kit", "predict-kit"),
         "admetforge": settings.resolve_executable("admetforge", "admetforge"),
         "retrokit": settings.resolve_executable("retrokit", "retrokit"),
@@ -252,6 +254,7 @@ def doctor(
         },
         "rules": {
             "alert_families": list(ALERT_FAMILIES),
+            "alert_evidence_tiers": list(ALERT_EVIDENCE_TIERS),
             "common_alerts_smarts_count": len(common_rules),
             "protecting_groups_count": len(pg_rules),
             "reactive_metabolites_count": len(rm_rules),
@@ -302,7 +305,7 @@ def doctor(
         else "none (pass --stock-dir or FUNNELKIT_STOCK_DIR)",
     )
     table.add_row(
-        "PredicateKit Catalog",
+        "PredictKit Catalog",
         str(admet_catalog) if admet_catalog else "not configured",
     )
     for k, v in tools_status.items():
@@ -436,10 +439,15 @@ def inspect(
     for m in report["molecules"]:
         ph = m["physichem"]
         mod = m["modality"]
-        al = m["alerts"]
         st = m["stock"]
         cro = m["cro"]
-        eff_c = al["effective"]["total_common_alert_hits"] if al["effective"] else 0
+        tc = m.get("alert_tier_counts") or {}
+        t_summary = (
+            f"T1={tc.get('specific_violation', 0)} "
+            f"T2={tc.get('validated_risk', 0)} "
+            f"T3={tc.get('putative_risk', 0)} "
+            f"T4={tc.get('informational_match', 0)}"
+        )
         gate = "PASS" if m["survived"] else f"FAIL:{m['first_rejection_code']}"
         price_s = (
             f" (${st['min_price_usd_per_g']}/g)"
@@ -452,7 +460,7 @@ def inspect(
             f"{mod['primary_modality']} / {ph['ionization_class']}",
             f"{ph['mw']} / {ph['clogp']} / {ph['pfi']}",
             f"{ph['cns_mpo']} / {ph['qed']} / {ph['imhb_count']}",
-            f"{gate} (hits={eff_c})",
+            f"{gate} ({t_summary})",
             f"{st['procurement_status']}{price_s}; {cro_str}",
         )
     console.print(table)
@@ -619,15 +627,15 @@ def run(
         "--patent-table",
         help="Optional patent compounds file for nearest-neighbor similarity.",
     ),
-    predicate_endpoint: list[str] | None = typer.Option(
+    predict_endpoint: list[str] | None = typer.Option(
         None,
-        "--predicate-endpoint",
-        help="Request one local PredicateKit endpoint instead of the route panel. Repeat for multiple endpoints.",
+        "--predict-endpoint",
+        help="Request one local PredictKit endpoint instead of the route panel. Repeat for multiple endpoints.",
     ),
     crosscheck: str | None = typer.Option(
         None,
         "--crosscheck",
-        help="Comma-separated optional oracles: predicate-kit (aliases: predict-kit, admetforge),retrokit,posebusters.",
+        help="Comma-separated optional oracles: predict-kit (legacy alias: admetforge),retrokit,posebusters.",
     ),
     pose_sdf: str | None = typer.Option(
         None, "--pose-sdf", help="Optional 3D SDF pose file for PoseBusters crosscheck."
@@ -688,7 +696,7 @@ def run(
             reference_actives_path=reference_actives,
             patent_table_path=patent_table,
             crosschecks=checks,
-            predicate_endpoints=predicate_endpoint,
+            predict_endpoints=predict_endpoint,
             pose_sdf_path=pose_sdf,
             sample_size=sample_size,
             lilly_backend=lilly_backend,
@@ -902,6 +910,16 @@ def select(
     score_col: str = typer.Option(
         "composite_score", "--score-col", help="Ranking column name for scalar mode."
     ),
+    strategy: str | None = typer.Option(
+        None,
+        "--strategy",
+        help=f"Selection strategy: {', '.join(SELECTION_STRATEGIES)}.",
+    ),
+    portfolio_weights: str | None = typer.Option(
+        None,
+        "--portfolio-weights",
+        help="Optional comma-separated weights for --strategy portfolio (e.g. balanced=0.35,complex-oral=0.25,diversity-exploration=0.2,synthetic-accessibility=0.2).",
+    ),
     pareto: bool = typer.Option(
         False,
         "--pareto",
@@ -931,6 +949,15 @@ def select(
     json_out: bool = typer.Option(False, "--json", help="Emit JSON selection summary."),
 ) -> None:
     """Select a diverse top-N shortlist (scalar or 4-axis Pareto front with OOD novelty quota)."""
+    parsed_weights: dict[str, float] | None = None
+    if portfolio_weights:
+        parsed_weights = {}
+        for item in portfolio_weights.split(","):
+            part = item.strip()
+            if not part or "=" not in part:
+                continue
+            k, v = part.split("=", 1)
+            parsed_weights[k.strip()] = float(v.strip())
     try:
         report = select_candidates(
             source,
@@ -939,6 +966,8 @@ def select(
             max_per_cluster=max_per_cluster,
             tanimoto_radius=tanimoto_radius,
             score_column=score_col,
+            strategy=strategy,
+            portfolio_weights=parsed_weights,
             pareto=pareto,
             ood_quota=ood_quota,
             compute_mmp=mmp,
@@ -961,6 +990,256 @@ def select(
         console.print(f"CSV: {report['artifacts']['selected_csv']}")
     if report["artifacts"]["selected_sdf"]:
         console.print(f"SDF: {report['artifacts']['selected_sdf']}")
+
+
+@app.command("compare-policies")
+def compare_policies_cmd(
+    mols: str = typer.Option(
+        ..., "--mols", "-m", help="Input molecule library (CSV/TSV/SMI/SDF)."
+    ),
+    actives: str | None = typer.Option(
+        None,
+        "--actives",
+        "-a",
+        help="Optional known actives file to measure active loss per policy.",
+    ),
+    modality: str = typer.Option(
+        "auto", "--modality", help="Modality axis or auto (default)."
+    ),
+    route: str | None = typer.Option(
+        None,
+        "--route",
+        help="Route axis (oral, cns, iv, topical, inhaled, chemical-probe).",
+    ),
+    assay: str = typer.Option(
+        "unknown",
+        "--assay",
+        help="Assay format (unknown, biochemical, alphascreen, spr, dsf, nmr, ...).",
+    ),
+    commercial_only: bool = typer.Option(
+        True,
+        "--commercial-only/--no-commercial-only",
+        help="Enforce commercial-clean mode.",
+    ),
+    allow_warhead: list[str] | None = typer.Option(
+        None, "--allow-warhead", help="Target covalent warhead(s) to mask once."
+    ),
+    exempt_smarts: list[str] | None = typer.Option(
+        None, "--exempt-smarts", help="Pharmacophore name or SMARTS to exempt."
+    ),
+    custom_policy: str | None = typer.Option(
+        None,
+        "--custom-policy",
+        help="Optional 4th custom policy.toml to compare alongside lenient/standard/strict.",
+    ),
+    shortlist_n: int = typer.Option(
+        100,
+        "--shortlist-n",
+        min=1,
+        help="Shortlist size used to compare shortlist diversity.",
+    ),
+    sample_size: int | None = typer.Option(
+        None, "--sample-size", help="Optional cap on library molecules."
+    ),
+    lilly_backend: str = typer.Option(
+        "auto", "--lilly-backend", help="Lilly backend: auto, native, or rdkit_compat."
+    ),
+    standalone: bool = typer.Option(
+        False, "--standalone", help="Ignore site settings and external stock catalogs."
+    ),
+    stock_dir: str | None = typer.Option(
+        None, "--stock-dir", help="Optional building-block stock directory."
+    ),
+    site_config: str | None = typer.Option(
+        None, "--site-config", help="Optional funnelkit.toml override."
+    ),
+    out: str | None = typer.Option(
+        None,
+        "--out",
+        "-o",
+        help="Optional output directory for comparison JSON, CSV, and policy TOMLs.",
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON comparison report."),
+) -> None:
+    """Compare lenient, standard, and strict policies on one library (actives loss, diversity, downstream cost)."""
+    try:
+        report = compare_policies(
+            mols,
+            actives_path=actives,
+            modality=modality,
+            route=route,
+            assay=assay,
+            commercial_only=commercial_only,
+            allow_warheads=allow_warhead,
+            exempt_smarts=exempt_smarts,
+            custom_policy_path=custom_policy,
+            shortlist_n=shortlist_n,
+            sample_size=sample_size,
+            lilly_backend=lilly_backend,
+            stock_dir=stock_dir,
+            site_config=site_config,
+            standalone=standalone,
+            out_dir=out,
+        )
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    if json_out:
+        _print_json(report)
+        return
+
+    table = Table(
+        title=f"FunnelKit Policy Comparison ({report['context']['modality']} / {report['context']['route']})",
+        show_header=True,
+    )
+    table.add_column("Profile", style="bold")
+    table.add_column("Survived")
+    table.add_column("Actives Lost")
+    table.add_column("Scaffolds / Clusters")
+    table.add_column("Cofold GPU-h (est)")
+    table.add_column("CASP / Cost (est)")
+    for p in report["profiles"]:
+        lib = p["library"]
+        act = p["actives"]
+        div = p["diversity"]
+        cost = p["downstream_cost"]
+        act_s = (
+            f"{act['lost']}/{act['total']} ({act['retention_rate']:.0%} kept)"
+            if act
+            else "n/a"
+        )
+        table.add_row(
+            p["profile"],
+            f"{lib['survived']}/{lib['total']} ({lib['survival_rate']:.1%})",
+            act_s,
+            f"{div['distinct_scaffolds']} / {div['distinct_tanimoto_clusters']} ({div['scaffold_retention_vs_lenient']:.0%})",
+            f"{cost['cofold_gpu_hours_est']}h (-{cost['cofold_gpu_reduction_vs_lenient_pct']:.1f}%)",
+            f"{cost['retrokit_casp_jobs']} / ${cost['estimated_procurement_cost_usd']:,.0f}",
+        )
+    console.print(table)
+    for rec in report["recommendations"]:
+        console.print(f"  * {rec}")
+
+
+@app.command("benchmark")
+def benchmark_cmd(
+    mols: str | None = typer.Option(
+        None, "--mols", "-m", help="Labeled CSV/TSV with binary active column."
+    ),
+    label_col: str | None = typer.Option(
+        None, "--label-col", help="Binary label column name (auto-detected if omitted)."
+    ),
+    actives: str | None = typer.Option(
+        None, "--actives", "-a", help="Separate actives file (use with --inactives)."
+    ),
+    inactives: str | None = typer.Option(
+        None,
+        "--inactives",
+        "-i",
+        help="Separate inactives/background file (use with --actives).",
+    ),
+    preset: str = typer.Option(
+        "auto", "--preset", "-p", help="Filtering preset or auto."
+    ),
+    policy: str | None = typer.Option(
+        None, "--policy", help="Optional policy.toml file."
+    ),
+    modality: str | None = typer.Option(
+        None, "--modality", help="Explicit modality override."
+    ),
+    route: str | None = typer.Option(None, "--route", help="Explicit route override."),
+    stage: str | None = typer.Option(None, "--stage", help="Explicit stage override."),
+    assay: str | None = typer.Option(None, "--assay", help="Explicit assay override."),
+    top_k: int | None = typer.Option(
+        None, "--top-k", min=1, help="Top-K shortlist size for EF/Recall."
+    ),
+    top_fraction: float = typer.Option(
+        0.05, "--top-fraction", help="Top fraction if --top-k omitted."
+    ),
+    max_per_scaffold: int = typer.Option(2, "--max-per-scaffold", min=0),
+    max_per_cluster: int = typer.Option(2, "--max-per-cluster", min=0),
+    n_folds: int = typer.Option(
+        5, "--n-folds", min=2, help="Number of Murcko-scaffold-disjoint folds."
+    ),
+    n_repeats: int = typer.Option(
+        20, "--n-repeats", min=1, help="Input shuffle repeats for stability."
+    ),
+    seed: int = typer.Option(42, "--seed", help="Random seed."),
+    standalone: bool = typer.Option(
+        True, "--standalone/--no-standalone", help="Run standalone without site stock."
+    ),
+    out: str | None = typer.Option(
+        None, "--out", "-o", help="Optional output directory."
+    ),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON benchmark report."),
+) -> None:
+    """Run independent validation benchmark (scaffold splits, random & QED/SA baselines, shuffle stability)."""
+    try:
+        report = run_validation_benchmark(
+            mols_path=mols,
+            label_col=label_col,
+            actives_path=actives,
+            inactives_path=inactives,
+            preset_name=preset,
+            policy_path=policy,
+            modality=modality,
+            route=route,
+            stage=stage,
+            assay=assay,
+            top_k=top_k,
+            top_fraction=top_fraction,
+            max_per_scaffold=max_per_scaffold,
+            max_per_cluster=max_per_cluster,
+            n_folds=n_folds,
+            n_repeats=n_repeats,
+            seed=seed,
+            standalone=standalone,
+            out_dir=out,
+        )
+    except Exception as exc:
+        console.print(f"[red]Error:[/red] {exc}")
+        raise typer.Exit(code=EXIT_ERROR) from exc
+
+    if json_out:
+        _print_json(report)
+        return
+
+    ds = report["dataset"]
+    fg = report["filter_gate_summary"]
+    console.print(
+        f"[bold]Benchmark:[/bold] N={ds['total']} (actives={ds['actives']}, inactives={ds['inactives']}, "
+        f"top_k={ds['top_k']}, folds={ds['n_scaffold_folds']}, repeats={ds['n_shuffle_repeats']})"
+    )
+    console.print(
+        f"Gate survival: actives={fg['actives_survival_rate']:.1%}, inactives={fg['inactives_survival_rate']:.1%}, "
+        f"filter_enrichment={fg['filter_enrichment']}"
+    )
+    table = Table(title="Method Comparison", show_header=True)
+    table.add_column("Method", style="bold")
+    table.add_column("EF@K")
+    table.add_column("Recall@K")
+    table.add_column("Scaf@K")
+    table.add_column("AUROC")
+    table.add_column("BEDROC20")
+    table.add_column("ScafSplit EF")
+    table.add_column("Jaccard")
+    table.add_column("p vs rand")
+    for row in report["methods"]:
+        table.add_row(
+            row["method"],
+            f"{row['ef_at_k_mean']:.2f}±{row['ef_at_k_sd']:.2f}",
+            f"{row['recall_at_k_mean']:.3f}",
+            f"{row['active_scaffolds_at_k_mean']:.1f}",
+            f"{row['auroc']:.3f}" if row["auroc"] is not None else "n/a",
+            f"{row['bedroc_20']:.3f}" if row["bedroc_20"] is not None else "n/a",
+            f"{row['scaffold_split_ef_mean']:.2f}"
+            if row["scaffold_split_ef_mean"] is not None
+            else "n/a",
+            f"{row['shuffle_jaccard_stability']:.3f}",
+            f"{row['p_value_vs_random']:.4f}",
+        )
+    console.print(table)
 
 
 def main() -> None:

@@ -370,16 +370,20 @@ FunnelKit is the agent-oriented CLI bundled alongside `hedgehog` and `hedge`. It
 | `funnelkit presets` | List and inspect modality/stage presets (`hit-triage`, `hts-triage`, `lead-opt`, `fragment-ro3`, `covalent`, `macrocycle-bro5`, `peptide-rlt`, `cns`, `gen-audit`) |
 | `funnelkit inspect` | Instant zero-folder inspection of SMILES or molecule files with atom-indexed alerts, stock hits, and CRO red flags |
 | `funnelkit calibrate` | Batch-0 calibration on known actives and optional decoys, reporting retention, enrichment, and rules cutting actives |
+| `funnelkit compare-policies` | Compare lenient, standard, and strict policies on one library: active loss, scaffold/cluster diversity, and downstream verification cost |
 | `funnelkit run` | Deterministic pipeline run writing `molecules.csv`, `survived.csv`, `rejected.csv`, and `manifest.json` with exit codes `0` (ok), `2` (partial/degraded oracle), `1` (error) |
-| `funnelkit select` | Diverse top-N shortlist with Murcko scaffold and Tanimoto sphere quotas, single-cut MMP pairs, and SDF export |
+| `funnelkit select` | Diverse top-N shortlist via chemical-space strategies (`balanced`, `lead-like`, `complex-oral`, `cns`, `synthetic-accessibility`, `diversity-exploration`, `portfolio`) or 4-axis Pareto front |
+| `funnelkit benchmark` | Reproducible validation on labeled actives/inactives with Murcko-scaffold splits, random and QED/SA baselines, enrichment metrics, and multi-seed shuffle stability |
 
 ```bash
 uv run funnelkit doctor --json
 uv run funnelkit presets
 uv run funnelkit inspect "C=CC(=O)Nc1ccccc1" --allow-warhead acrylamide --json
 uv run funnelkit calibrate --actives actives.csv --decoys decoys.csv --preset hit-triage
+uv run funnelkit compare-policies --mols candidates.csv --actives actives.csv --standalone
 uv run funnelkit run --mols candidates.csv --out results/triage --preset hit-triage
-uv run funnelkit select results/triage --n 24 --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist
+uv run funnelkit select results/triage --n 24 --strategy portfolio --max-per-scaffold 2 --max-per-cluster 2 --out results/shortlist
+uv run funnelkit benchmark --mols labeled_series.csv --label-col active --n-folds 5 --n-repeats 20 --standalone
 ```
 
 ### Independent filtering and optional adapters
@@ -390,6 +394,15 @@ Use unique text IDs (`mol_idx,smiles`). Repeated structures and repeated IDs are
 
 Use a fresh output directory when inputs change. `--resume` checks version, settings, input contents and output integrity. Runs with external checks or inventories require fresh evaluation.
 
-- Optional PredicateKit: install separately and request `--crosscheck predicate-kit` instead of `--standalone`. Supports the existing `predict-kit` executable and legacy `admetforge` option. The new name requests offline local inference. Set `FUNNELKIT_PREDICATE_KIT_CATALOG` to a readable model catalogue. Repeat `--predicate-endpoint ID` to explicitly request a smaller panel. Off-domain, shifted or abstained predictions remain advisory and cannot replace baseline PFI or CNS MPO. A missing provider or mismatched prediction IDs gives exit 2, not a successful prediction.
+- Optional PredictKit: install separately and request `--crosscheck predict-kit` instead of `--standalone` (uses the `predict-kit` executable offline locally; legacy `admetforge` alias also supported). Set `FUNNELKIT_PREDICT_KIT_CATALOG` to a readable model catalogue. Repeat `--predict-endpoint ID` to explicitly request a smaller panel. Off-domain, shifted or abstained predictions remain advisory and cannot replace baseline PFI or CNS MPO. A missing provider or mismatched prediction IDs gives exit 2, not a successful prediction.
 - For external processing, pass the selected CSV to `funnelkit export` with `--for cofoldkit` or `--for retrokit`. A successful export only prepares inputs. RetroKit requires separately planned routes in `reports/<job>/routes.json`, a precedents database and a reaction-check image. Verify the target of each supplied route before processing it.
 - Import with `funnelkit ingest RUN --retrokit REPORTS` or `--cofoldkit REPORTS`. Require matching structures and IDs; inspect partial status before using scores. For RetroKit a name alone is never sufficient.
+
+### Evidence-tiered alerts and multi-strategy selection
+
+Alerts are separated into four evidence tiers so broad low-specificity SMARTS matches never inflate counterscreen checklists or distort ranking:
+
+1. `specific_violation`: Bredt violations, StrictGenotox direct Ames mutagens, residual protecting groups, unseen ChEMBL ring systems, and severe MolGraph instability.
+2. `validated_risk`: assay-relevant PAINS/interference, Lilly/NIBR/Electrophilic reactivity, high GSK PFI, high CAD/hERG proxies, phototoxicity, and DSC energetics.
+3. `putative_risk`: curated reactive metabolites, moderate developability/aggregation flags, and high-specificity advisory rulesets (Glaxo, BMS, SureChEMBL, Inpharmatica).
+4. `informational_match`: broad SMARTS catalogues (`Skin`, `Toxicophore`, `DNABinder`, broad `Genotoxic-Carcinogenicity`, `Reactive-Unstable-Toxic`, non-NMR `Alarm-NMR`, `MLSMR`, `Dundee`, `LINT`, `LD50-Oral`). Kept for audit only with zero ranking penalty.

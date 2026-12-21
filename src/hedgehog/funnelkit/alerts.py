@@ -31,6 +31,102 @@ ALERT_FAMILIES: tuple[str, ...] = (
     "synthesis_cro",
 )
 
+ALERT_EVIDENCE_TIERS: tuple[str, ...] = (
+    "specific_violation",
+    "validated_risk",
+    "putative_risk",
+    "informational_match",
+)
+
+RULESET_TO_EVIDENCE_TIER: dict[str, str] = {
+    "Bredt": "specific_violation",
+    "StrictGenotox": "specific_violation",
+    "ProtectingGroups": "specific_violation",
+    "RingSystems": "specific_violation",
+    "MolGraph": "specific_violation",
+    "PAINS": "validated_risk",
+    "AlphaScreen-Hitters": "validated_risk",
+    "LuciferaseInhibitor": "validated_risk",
+    "Frequent-Hitter": "validated_risk",
+    "Chelator": "validated_risk",
+    "HIS-Hitters": "validated_risk",
+    "GST-Hitters": "validated_risk",
+    "Electrophilic": "validated_risk",
+    "Lilly": "validated_risk",
+    "NIBR": "validated_risk",
+    "ReactiveMetabolites": "putative_risk",
+    "Glaxo": "putative_risk",
+    "BMS": "putative_risk",
+    "SureChEMBL": "putative_risk",
+    "Inpharmatica": "putative_risk",
+    "Genotoxic-Carcinogenicity": "informational_match",
+    "Non-Genotoxic-Carcinogenicity": "informational_match",
+    "DNABinder": "informational_match",
+    "Toxicophore": "informational_match",
+    "Skin": "informational_match",
+    "Reactive-Unstable-Toxic": "informational_match",
+    "Alarm-NMR": "informational_match",
+    "MLSMR": "informational_match",
+    "Dundee": "informational_match",
+    "LINT": "informational_match",
+    "LD50-Oral": "informational_match",
+}
+
+RISK_FLAG_TIER: dict[str, str] = {
+    "protecting_group_residual": "specific_violation",
+    "genotoxicity_risk": "specific_violation",
+    "alphascreen_or_assay_interference": "validated_risk",
+    "alphascreen_interference": "validated_risk",
+    "luciferase_interference": "validated_risk",
+    "thiol_redox_reactive": "validated_risk",
+    "metal_chelator_interference": "validated_risk",
+    "pfi_high_risk": "validated_risk",
+    "phototoxicity_risk": "validated_risk",
+    "dsc_energetic_risk": "validated_risk",
+    "herg_risk_proxy": "putative_risk",
+    "cad_phospholipidosis_risk": "putative_risk",
+    "aggregation_risk": "putative_risk",
+    "reactive_metabolite_risk": "putative_risk",
+    "cns_carboxylic_acid_bbb_risk": "putative_risk",
+}
+
+
+NON_ELECTROPHILIC_OVERRIDES: dict[tuple[str, str], str] = {
+    ("Electrophilic", "1592"): "bicyclic_naphthalene_misclassified_as_pah",
+    ("Electrophilic", "1632"): "aromatic_sulfonic_acid_non_electrophilic",
+}
+
+
+def classify_ruleset_tier(
+    ruleset: str,
+    *,
+    assay: str = "unknown",
+    assay_relevant: bool = True,
+    rule_id: str = "",
+) -> str:
+    """Map a hit ruleset into one of the four evidence/specificity tiers."""
+    if (ruleset, str(rule_id)) in NON_ELECTROPHILIC_OVERRIDES:
+        return "informational_match"
+    if ruleset == "Alarm-NMR":
+        return "putative_risk" if assay.lower() == "nmr" else "informational_match"
+    base = RULESET_TO_EVIDENCE_TIER.get(ruleset, "informational_match")
+    if (
+        base == "validated_risk"
+        and RULESET_TO_FAMILY.get(ruleset) == "assay_interference"
+        and not assay_relevant
+    ):
+        return "putative_risk"
+    return base
+
+
+def highest_evidence_tier(tier_counts: dict[str, int]) -> str:
+    """Return the highest populated evidence tier or 'none'."""
+    for tier in ALERT_EVIDENCE_TIERS:
+        if int(tier_counts.get(tier, 0)) > 0:
+            return tier
+    return "none"
+
+
 # Strict, non-overlapping mechanistic partition of all 23 HEDGEHOG common_alerts rulesets.
 RULESET_TO_FAMILY: dict[str, str] = {
     # Family 1: Chemical instability & generative/synthesis artifacts
@@ -196,14 +292,11 @@ ASSAY_RISK_BY_RULESET: dict[str, str] = {
     "AlphaScreen-Hitters": "alphascreen_interference",
     "LuciferaseInhibitor": "luciferase_interference",
     "Frequent-Hitter": "aggregation_risk",
-    "Alarm-NMR": "thiol_redox_reactive",
     "Electrophilic": "thiol_redox_reactive",
     "GST-Hitters": "thiol_redox_reactive",
     "HIS-Hitters": "metal_chelator_interference",
     "Chelator": "metal_chelator_interference",
-    "Reactive-Unstable-Toxic": "thiol_redox_reactive",
-    "Genotoxic-Carcinogenicity": "genotoxicity_risk",
-    "DNABinder": "genotoxicity_risk",
+    "StrictGenotox": "genotoxicity_risk",
     "ReactiveMetabolites": "reactive_metabolite_risk",
 }
 
@@ -683,6 +776,9 @@ def _evaluate_single_pass(
     hits_by_family: dict[str, list[dict[str, Any]]] = {
         fam: [] for fam in ALERT_FAMILIES
     }
+    hits_by_tier: dict[str, list[dict[str, Any]]] = {
+        tier: [] for tier in ALERT_EVIDENCE_TIERS
+    }
     exempted_hits: list[dict[str, Any]] = []
     pains_hits: list[dict[str, Any]] = []
     assay_relevant_hits: list[dict[str, Any]] = []
@@ -722,18 +818,37 @@ def _evaluate_single_pass(
             "rule_id": rule.rule_id,
             "description": rule.description,
             "smarts": rule.smarts,
+            "evidence_tier": classify_ruleset_tier(
+                rule.ruleset,
+                assay=assay,
+                assay_relevant=(
+                    rule.family != "assay_interference"
+                    or rule.ruleset in relevant_assay_sets
+                ),
+                rule_id=rule.rule_id,
+            ),
         }
         if include_atom_indices:
             rec["atom_indices"] = [list(m) for m in kept_matches]
         hits_by_ruleset.setdefault(rule.ruleset, []).append(rec)
         hits_by_family[rule.family].append(rec)
+        hits_by_tier[rec["evidence_tier"]].append(rec)
         if rule.ruleset == "PAINS":
             pains_hits.append(rec)
         if rule.family == "assay_interference" and rule.ruleset in relevant_assay_sets:
             assay_relevant_hits.append(rec)
         if rule.ruleset in GENOTOX_RULESETS:
             genotox_hits.append(rec)
-        risk = ASSAY_RISK_BY_RULESET.get(rule.ruleset)
+        risk: str | None = None
+        if (rule.ruleset, str(rule.rule_id)) in NON_ELECTROPHILIC_OVERRIDES:
+            risk = None
+        elif rule.ruleset == "Alarm-NMR" and assay.lower() == "nmr":
+            risk = "thiol_redox_reactive"
+        elif rule.family == "assay_interference":
+            if rule.ruleset in relevant_assay_sets:
+                risk = ASSAY_RISK_BY_RULESET.get(rule.ruleset)
+        else:
+            risk = ASSAY_RISK_BY_RULESET.get(rule.ruleset)
         if risk:
             assay_risks.add(risk)
 
@@ -770,11 +885,13 @@ def _evaluate_single_pass(
             "rule_id": rule.rule_id,
             "description": rule.description,
             "smarts": rule.smarts,
+            "evidence_tier": "specific_violation",
         }
         if include_atom_indices:
             rec["atom_indices"] = [list(m) for m in kept_matches]
         pg_hits.append(rec)
         hits_by_family["chemical_instability"].append(rec)
+        hits_by_tier["specific_violation"].append(rec)
         assay_risks.add("protecting_group_residual")
 
     rm_hits: list[dict[str, Any]] = []
@@ -810,11 +927,13 @@ def _evaluate_single_pass(
             "rule_id": rule.rule_id,
             "description": rule.description,
             "smarts": rule.smarts,
+            "evidence_tier": "putative_risk",
         }
         if include_atom_indices:
             rec["atom_indices"] = [list(m) for m in kept_matches]
         rm_hits.append(rec)
         hits_by_family["bioactivation_genotox"].append(rec)
+        hits_by_tier["putative_risk"].append(rec)
         assay_risks.add("reactive_metabolite_risk")
 
     for rule in strict_gtx_rules:
@@ -849,38 +968,42 @@ def _evaluate_single_pass(
             "rule_id": rule.rule_id,
             "description": rule.description,
             "smarts": rule.smarts,
+            "evidence_tier": "specific_violation",
         }
         if include_atom_indices:
             rec["atom_indices"] = [list(m) for m in kept_matches]
         strict_genotox_hits.append(rec)
         hits_by_family["bioactivation_genotox"].append(rec)
+        hits_by_tier["specific_violation"].append(rec)
         assay_risks.add("genotoxicity_risk")
 
     ring_info = evaluate_ring_systems(
         ring_systems_mol if ring_systems_mol is not None else mol
     )
     if ring_info["bredt_violation"]:
-        hits_by_family["chemical_instability"].append(
-            {
-                "ruleset": "Bredt",
-                "family": "chemical_instability",
-                "rule_id": "bredt_bridgehead_double_bond",
-                "description": "Bridgehead double bond violating Bredt rule",
-                "atom_indices": [ring_info["bredt_atom_indices"]]
-                if include_atom_indices
-                else [],
-            }
-        )
+        bredt_rec = {
+            "ruleset": "Bredt",
+            "family": "chemical_instability",
+            "rule_id": "bredt_bridgehead_double_bond",
+            "description": "Bridgehead double bond violating Bredt rule",
+            "evidence_tier": "specific_violation",
+            "atom_indices": [ring_info["bredt_atom_indices"]]
+            if include_atom_indices
+            else [],
+        }
+        hits_by_family["chemical_instability"].append(bredt_rec)
+        hits_by_tier["specific_violation"].append(bredt_rec)
     if ring_info["ring_system_unseen_non_macrocycle_count"] > 0:
-        hits_by_family["chemical_instability"].append(
-            {
-                "ruleset": "RingSystems",
-                "family": "chemical_instability",
-                "rule_id": "chembl_unseen_ring_system",
-                "description": "Unseen non-macrocycle ring system in ChEMBL: "
-                + ", ".join(ring_info["unseen_non_macrocycle_ring_systems"][:3]),
-            }
-        )
+        rs_rec = {
+            "ruleset": "RingSystems",
+            "family": "chemical_instability",
+            "rule_id": "chembl_unseen_ring_system",
+            "description": "Unseen non-macrocycle ring system in ChEMBL: "
+            + ", ".join(ring_info["unseen_non_macrocycle_ring_systems"][:3]),
+            "evidence_tier": "specific_violation",
+        }
+        hits_by_family["chemical_instability"].append(rs_rec)
+        hits_by_tier["specific_violation"].append(rs_rec)
 
     nibr_pass = True
     nibr_severity = 0
@@ -944,17 +1067,29 @@ def _evaluate_single_pass(
 
     if not lilly_res["pass_filter"]:
         lilly_summary = ", ".join(lilly_res["reasons"][:3])
-        hits_by_family["direct_electrophile"].append(
-            {
-                "ruleset": "Lilly",
-                "family": "direct_electrophile",
-                "rule_id": "lilly_demerit",
-                "description": f"Lilly demerits={lilly_res['demerit_score']} ({lilly_summary})",
-                "atom_indices": lilly_res.get("atom_indices", {})
-                if include_atom_indices
-                else {},
-            }
-        )
+        lilly_rec = {
+            "ruleset": "Lilly",
+            "family": "direct_electrophile",
+            "rule_id": "lilly_demerit",
+            "description": f"Lilly demerits={lilly_res['demerit_score']} ({lilly_summary})",
+            "evidence_tier": "validated_risk",
+            "atom_indices": lilly_res.get("atom_indices", {})
+            if include_atom_indices
+            else {},
+        }
+        hits_by_family["direct_electrophile"].append(lilly_rec)
+        hits_by_tier["validated_risk"].append(lilly_rec)
+    if not nibr_pass:
+        nibr_rec = {
+            "ruleset": "NIBR",
+            "family": "direct_electrophile",
+            "rule_id": "nibr_filter",
+            "description": f"NIBR severity={nibr_severity}"
+            + (f" ({'; '.join(nibr_reasons[:2])})" if nibr_reasons else ""),
+            "evidence_tier": "validated_risk",
+        }
+        hits_by_family["direct_electrophile"].append(nibr_rec)
+        hits_by_tier["validated_risk"].append(nibr_rec)
 
     undefined_stereo = count_true_undefined_stereocenters(mol)
 
@@ -979,12 +1114,29 @@ def _evaluate_single_pass(
 
     total_common_hits = sum(len(v) for v in hits_by_ruleset.values())
     family_counts = {fam: len(hits_by_family[fam]) for fam in ALERT_FAMILIES}
+    if molgraph_severity >= 5:
+        mg_rec = {
+            "ruleset": "MolGraph",
+            "family": "chemical_instability",
+            "rule_id": "molgraph_instability",
+            "description": f"MolGraph instability severity={molgraph_severity}",
+            "evidence_tier": "specific_violation",
+        }
+        hits_by_family["chemical_instability"].append(mg_rec)
+        hits_by_tier["specific_violation"].append(mg_rec)
+        family_counts["chemical_instability"] = len(
+            hits_by_family["chemical_instability"]
+        )
+    tier_counts = {tier: len(hits_by_tier[tier]) for tier in ALERT_EVIDENCE_TIERS}
     return {
         "total_common_alert_hits": total_common_hits,
         "rulesets_hit": sorted(hits_by_ruleset.keys()),
         "hits_by_ruleset": hits_by_ruleset,
         "hits_by_family": hits_by_family,
         "family_counts": family_counts,
+        "hits_by_tier": hits_by_tier,
+        "tier_counts": tier_counts,
+        "highest_alert_tier": highest_evidence_tier(tier_counts),
         "exempted_hits": exempted_hits,
         "pains_hit": len(pains_hits) > 0,
         "pains_hits": pains_hits,
@@ -1043,6 +1195,8 @@ def evaluate_dual_track_alerts(
             "exempt_atom_indices": [],
             "assay_risk_flags": [],
             "assay_guidance": [],
+            "tier_counts": {tier: 0 for tier in ALERT_EVIDENCE_TIERS},
+            "highest_alert_tier": "none",
         }
 
     exempt_patterns = resolve_exempt_patterns(exempt_smarts)
@@ -1119,4 +1273,6 @@ def evaluate_dual_track_alerts(
         "exempt_atom_indices": sorted(exempt_atoms),
         "assay_risk_flags": effective["assay_risk_flags"],
         "assay_guidance": effective["assay_guidance"],
+        "tier_counts": effective["tier_counts"],
+        "highest_alert_tier": effective["highest_alert_tier"],
     }
