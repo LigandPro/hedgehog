@@ -119,10 +119,10 @@ class SybaClassifier:
     def predict_with_only_present_fragments(self, smi=None, mol=None, useChiral=True):
         if smi:
             mol = Chem.MolFromSmiles(smi)
-        frgs = ch.GetMorganFingerprint(mol,self.neighbourhood)
+        frgs = Chem.GetMorganFingerprint(mol, self.neighbourhood)
         score = 0.0
-        for frg,y in frgs.GetNonzeroElements().items():
-            if x in self.fragments:
+        for frg in frgs.GetNonzeroElements():
+            if frg in self.fragments:
                 score += self.pNS + self.fragments[frg][0]
         if useChiral:
             score += self._getChiralScore(mol, includeAbsentChiralities=False)
